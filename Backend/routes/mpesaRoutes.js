@@ -1,0 +1,230 @@
+import express from "express";
+import { createClient } from "@supabase/supabase-js";
+import { initiateStandingOrder } from "../services/mpesa.js";
+
+const router = express.Router();
+
+function getSupabaseClient() {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseUrl || !serviceRoleKey) {
+    throw new Error(
+      "Missing Supabase environment variables: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY",
+    );
+  }
+
+  return createClient(supabaseUrl, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
+function findPayloadValue(payload, keyNames) {
+  if (!payload || typeof payload !== "object") return undefined;
+
+  for (const [key, value] of Object.entries(payload)) {
+    if (keyNames.includes(key) && value !== undefined && value !== null) {
+      return value;
+    }
+  }
+
+  for (const value of Object.values(payload)) {
+    if (value && typeof value === "object") {
+      const result = findPayloadValue(value, keyNames);
+      if (result !== undefined) return result;
+    }
+  }
+
+  return undefined;
+}
+
+function normalizePhoneNumber(phoneNumber) {
+  const digits = String(phoneNumber).replace(/\D/g, "");
+  if (digits.startsWith("254") && digits.length === 12) return digits;
+  if (digits.startsWith("0") && digits.length === 10) return `254${digits.slice(1)}`;
+  if (digits.startsWith("7") && digits.length === 9) return `254${digits}`;
+  return null;
+}
+
+router.post("/api/mpesa/subscribe", async (req, res) => {
+  let supabase;
+
+  try {
+    const { phoneNumber, userId } = req.body || {};
+    const amount = req.body?.amount;
+
+    if (!phoneNumber || !userId) {
+      return res.status(400).json({
+        success: false,
+        message: "phoneNumber and userId are required",
+      });
+    }
+
+    const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Kenyan phone number",
+      });
+    }
+
+    const subscriptionAmount = amount === undefined ? 10 : Number(amount);
+    if (!Number.isInteger(subscriptionAmount) || subscriptionAmount < 1) {
+      return res.status(400).json({
+        success: false,
+        message: "Amount must be a positive integer",
+      });
+    }
+
+    supabase = getSupabaseClient();
+    const { error: insertError } = await supabase.from("subscriptions").insert({
+      user_id: String(userId),
+      phone_number: normalizedPhone,
+      status: "pending",
+    });
+
+    if (insertError) {
+      console.error("Could not create pending subscription:", insertError);
+      return res.status(500).json({
+        success: false,
+        message: "Could not create the subscription record",
+      });
+    }
+
+    const mpesaResponse = await initiateStandingOrder(
+      normalizedPhone,
+      subscriptionAmount,
+      String(userId),
+    );
+
+    console.log(`STK Push initiated for user ${String(userId)}`);
+
+    return res.status(200).json({
+      success: true,
+      message: "STK push sent to your phone",
+      data: mpesaResponse,
+    });
+  } catch (error) {
+    console.error("Subscription endpoint failed:", error);
+
+    if (supabase && req.body?.userId) {
+      const { error: updateError } = await supabase
+        .from("subscriptions")
+        .update({ status: "failed" })
+        .eq("user_id", String(req.body.userId))
+        .eq("status", "pending");
+
+      if (updateError) {
+        console.error("Could not mark the subscription as failed:", updateError);
+      }
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Could not initiate M-Pesa subscription",
+    });
+  }
+});
+
+router.post("/api/mpesa/callback", async (req, res) => {
+  try {
+    const payload = req.body;
+
+    if (!payload || typeof payload !== "object") {
+      console.error("M-Pesa callback rejected: invalid payload");
+      return res.status(200).json({
+        ResultCode: 0,
+        ResultDesc: "Success",
+      });
+    }
+
+    const checkoutRequestId = findPayloadValue(payload, [
+      "CheckoutRequestID",
+      "CheckoutRequestId",
+    ]);
+    const resultCodeValue = findPayloadValue(payload, ["ResultCode"]);
+    const resultDescription = findPayloadValue(payload, ["ResultDesc"]);
+    const accountReference = findPayloadValue(payload, [
+      "AccountReference",
+      "accountReference",
+      "UserId",
+      "user_id",
+    ]);
+    const callbackPhone = findPayloadValue(payload, [
+      "PhoneNumber",
+      "MSISDN",
+      "PartyA",
+    ]);
+
+    if (checkoutRequestId === undefined) {
+      console.error("M-Pesa callback missing CheckoutRequestID:", payload);
+    }
+
+    if (resultCodeValue === undefined) {
+      console.error("M-Pesa callback missing ResultCode:", payload);
+    }
+
+    const resultCode = Number(resultCodeValue);
+    const isSuccess = resultCodeValue !== undefined && resultCode === 0;
+    const resultDescriptionText = String(
+      resultDescription || (isSuccess ? "Success" : "Failed"),
+    );
+
+    console.log(
+      `Callback received: ${isSuccess ? "Success" : "Failed"} - ${resultDescriptionText}`,
+    );
+
+    if (resultCodeValue !== undefined) {
+      const supabase = getSupabaseClient();
+      const status = isSuccess ? "active" : "failed";
+      let query = supabase
+        .from("subscriptions")
+        .update({ status })
+        .eq("status", "pending");
+
+      if (accountReference) {
+        query = query.eq("user_id", String(accountReference));
+      } else if (callbackPhone) {
+        const normalizedPhone = normalizePhoneNumber(callbackPhone);
+        if (normalizedPhone) {
+          query = query.eq("phone_number", normalizedPhone);
+        } else {
+          console.error("M-Pesa callback contains an invalid phone number");
+        }
+      } else {
+        console.error(
+          "M-Pesa callback did not contain an AccountReference or phone number; subscription was not updated",
+        );
+      }
+
+      if (accountReference || normalizePhoneNumber(callbackPhone)) {
+        const { error } = await query;
+
+        if (error) {
+          console.error("Could not update subscription status:", error);
+        } else {
+          console.log(
+            `Subscription status updated to ${status} for ${accountReference ? `user ${String(accountReference)}` : `phone ${normalizePhoneNumber(callbackPhone)}`}`,
+          );
+        }
+      }
+    }
+
+    return res.status(200).json({
+      ResultCode: 0,
+      ResultDesc: "Success",
+    });
+  } catch (error) {
+    console.error("M-Pesa callback processing failed:", error);
+    return res.status(200).json({
+      ResultCode: 0,
+      ResultDesc: "Success",
+    });
+  }
+});
+
+export default router;
