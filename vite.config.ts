@@ -10,9 +10,10 @@
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
 export default defineConfig({
+  publicDir: "Frontend/public",
   tanstackStart: {
-    // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
+    // Redirect TanStack Start's bundled server entry to the backend server wrapper.
     // nitro/vite builds from this
-    server: { entry: "server" },
+    server: { entry: "../Backend/src/server" },
   },
 });
