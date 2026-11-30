@@ -130,6 +130,144 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
   }
 });
 
+router.post("/api/subscribe", async (req, res) => {
+  let supabase;
+
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Missing or invalid authorization header",
+      });
+    }
+
+    const accessToken = authHeader.slice(7);
+    supabase = getSupabaseClient();
+
+    const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    if (authError || !user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired session",
+      });
+    }
+
+    const { phone } = req.body || {};
+    if (!phone) {
+      return res.status(400).json({
+        success: false,
+        message: "phone is required",
+      });
+    }
+
+    const normalizedPhone = normalizePhoneNumber(phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Kenyan phone number",
+      });
+    }
+
+    const { error: insertError } = await supabase.from("subscriptions").insert({
+      user_id: user.id,
+      phone_number: normalizedPhone,
+      status: "pending",
+    });
+
+    if (insertError) {
+      console.error("Could not create subscription:", insertError);
+      return res.status(500).json({
+        success: false,
+        message: "Could not create subscription record",
+      });
+    }
+
+    const mpesaResponse = await initiateStandingOrder(
+      normalizedPhone,
+      20,
+      user.id,
+    );
+
+    console.log(`STK push initiated for user ${user.id}`);
+
+    return res.status(200).json({
+      success: true,
+      message: "STK push sent to your phone",
+      data: mpesaResponse,
+    });
+  } catch (error) {
+    console.error("Subscribe endpoint failed:", error);
+
+    if (supabase && req.body?.phone) {
+      const { data: { user } } = await supabase.auth.getUser(req.headers.authorization?.slice(7) || "");
+      if (user) {
+        await supabase
+          .from("subscriptions")
+          .update({ status: "failed" })
+          .eq("user_id", user.id)
+          .eq("phone_number", normalizePhoneNumber(req.body.phone) || "")
+          .eq("status", "pending");
+      }
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Could not initiate subscription",
+    });
+  }
+});
+
+router.get("/api/subscribe/status", async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Missing or invalid authorization header",
+      });
+    }
+
+    const accessToken = authHeader.slice(7);
+    const supabase = getSupabaseClient();
+
+    const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    if (authError || !user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired session",
+      });
+    }
+
+    const { data: subscriptions, error } = await supabase
+      .from("subscriptions")
+      .select("status, phone_number, created_at")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    if (error) {
+      return res.status(500).json({
+        success: false,
+        message: "Could not check subscription status",
+      });
+    }
+
+    const latest = subscriptions?.[0];
+    return res.status(200).json({
+      success: true,
+      status: latest?.status ?? "none",
+      phone_number: latest?.phone_number ?? null,
+    });
+  } catch (error) {
+    console.error("Subscribe status endpoint failed:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Could not check subscription status",
+    });
+  }
+});
+
 router.post("/api/mpesa/callback", async (req, res) => {
   try {
     const payload = req.body;

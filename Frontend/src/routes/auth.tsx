@@ -143,8 +143,8 @@ function AuthPage() {
       return;
     }
     if (data.session) {
-      toast.success(`Karibu, ${v.first_name}! Here are jobs near you.`);
-      navigate({ to: "/dashboard", replace: true });
+      toast.success(`Karibu, ${v.first_name}! Verify your phone to continue.`);
+      navigate({ to: "/verify-phone", replace: true });
     } else {
       setCheckEmail(true);
     }

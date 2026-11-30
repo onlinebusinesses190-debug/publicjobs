@@ -7,6 +7,18 @@ export const Route = createFileRoute("/_authenticated")({
   beforeLoad: async () => {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) throw redirect({ to: "/auth" });
+
+    const { data: subs } = await supabase
+      .from("subscriptions")
+      .select("status")
+      .eq("user_id", data.user.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!subs || subs.status !== "active") {
+      throw redirect({ to: "/verify-phone" });
+    }
   },
   component: AuthedLayout,
 });
