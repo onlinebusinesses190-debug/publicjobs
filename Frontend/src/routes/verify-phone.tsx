@@ -32,7 +32,7 @@ function VerifyPhonePage() {
 
       const { data: subs } = await supabase
         .from("subscriptions")
-        .select("status")
+        .select("status, phone_number")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false })
         .limit(1)
@@ -40,6 +40,12 @@ function VerifyPhonePage() {
 
       if (subs?.status === "active") {
         navigate({ to: "/dashboard", replace: true });
+        return;
+      }
+
+      if (subs?.status === "pending") {
+        setStep("pin");
+        return;
       }
     };
     check();
@@ -159,7 +165,7 @@ function VerifyPhonePage() {
                 KSh 20 will be automatically refunded &mdash; this confirms your number is valid.
               </p>
               <Button type="submit" variant="hero" size="lg" className="w-full">
-                Verify number
+                Activate
               </Button>
             </form>
           </>
