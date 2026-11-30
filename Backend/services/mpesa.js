@@ -87,7 +87,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 10, userId) {
     const payload = {
       StandingOrderName: `KaziLink-${userId}`,
       StartDate: formatDate(today),
-      StartTime: "0230",
+      StartTime: "0240",
       EndDate: formatDate(endDate),
       BusinessShortCode: String(shortcode),
       TransactionType: "Standing Order Customer Pay Bill",
