@@ -55,7 +55,26 @@ function ResetPasswordPage() {
       return;
     }
     toast.success("Password updated. You're signed in.");
-    navigate({ to: "/dashboard", replace: true });
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      navigate({ to: "/auth", replace: true });
+      return;
+    }
+
+    const { data: subs } = await supabase
+      .from("subscriptions")
+      .select("status")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (subs?.status === "active") {
+      navigate({ to: "/dashboard", replace: true });
+    } else {
+      navigate({ to: "/verify-phone", replace: true });
+    }
   }
 
   return (

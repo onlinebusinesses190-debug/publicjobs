@@ -94,9 +94,25 @@ function AuthPage() {
   const [checkEmail, setCheckEmail] = useState(false);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) navigate({ to: "/dashboard", replace: true });
-    });
+    const checkSession = async () => {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session) return;
+
+      const { data: subs } = await supabase
+        .from("subscriptions")
+        .select("status")
+        .eq("user_id", data.session.user.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (subs?.status === "active") {
+        navigate({ to: "/dashboard", replace: true });
+      } else {
+        navigate({ to: "/verify-phone", replace: true });
+      }
+    };
+    checkSession();
   }, [navigate]);
 
   const subCounties = useMemo(() => (form.county ? KENYA[form.county] ?? [] : []), [form.county]);
@@ -182,7 +198,26 @@ function AuthPage() {
       toast.error("Wrong email or password");
       return;
     }
-    navigate({ to: "/dashboard", replace: true });
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      navigate({ to: "/auth", replace: true });
+      return;
+    }
+
+    const { data: subs } = await supabase
+      .from("subscriptions")
+      .select("status")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (subs?.status === "active") {
+      navigate({ to: "/dashboard", replace: true });
+    } else {
+      navigate({ to: "/verify-phone", replace: true });
+    }
   }
 
   return (
