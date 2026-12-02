@@ -165,8 +165,31 @@ function AuthPage() {
       return;
     }
     if (data.session) {
-      toast.success(`Karibu, ${v.first_name}! Verify your phone to continue.`);
-      // FIXED: Force new signups directly to the verification gate
+      toast.success(`Karibu, ${v.first_name}! Activating your subscription...`);
+
+      // Immediately initiate M-PESA Ratiba with the phone number from the signup form
+      try {
+        const token = data.session.access_token;
+        const normalizedPhone = v.phone.replace(/\D/g, "");
+        const subscribeRes = await fetch(`${import.meta.env.VITE_API_URL || "https://publicjobs-jk52.onrender.com"}/api/subscribe`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ phone: normalizedPhone, userId: data.session.user.id }),
+        });
+
+        if (!subscribeRes.ok) {
+          const errData = await subscribeRes.json().catch(() => ({}));
+          // If already pending/active, that's fine — user still goes to verify-phone
+          if (subscribeRes.status === 409) {
+            toast.info("Subscription already in progress. Complete the M-PESA authorization on your phone.");
+          } else {
+            toast.error(errData.message || "Could not initiate M-PESA payment. You can activate on the next screen.");
+          }
+        }
+      } catch (err: any) {
+        toast.error(err.message || "Could not initiate M-PESA payment. You can activate on the next screen.");
+      }
+
       navigate({ to: "/verify-phone", replace: true });
     } else {
       setCheckEmail(true);
