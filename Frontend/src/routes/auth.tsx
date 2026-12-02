@@ -84,6 +84,17 @@ const empty: FormState = {
   allow_contact: true,
 };
 
+async function checkSubscriptionStatus(userId: string): Promise<{ status: string | null }> {
+  const { data: subs } = await supabase
+    .from("subscriptions")
+    .select("status")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return { status: subs?.status ?? null };
+}
+
 function AuthPage() {
   const navigate = useNavigate();
   const { ref } = Route.useSearch();
@@ -98,15 +109,9 @@ function AuthPage() {
       const { data } = await supabase.auth.getSession();
       if (!data.session) return;
 
-      const { data: subs } = await supabase
-        .from("subscriptions")
-        .select("status")
-        .eq("user_id", data.session.user.id)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { status } = await checkSubscriptionStatus(data.session.user.id);
 
-      if (subs?.status === "active") {
+      if (status === "active") {
         navigate({ to: "/dashboard", replace: true });
       } else {
         navigate({ to: "/verify-phone", replace: true });
@@ -205,15 +210,9 @@ function AuthPage() {
       return;
     }
 
-    const { data: subs } = await supabase
-      .from("subscriptions")
-      .select("status")
-      .eq("user_id", user.id)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const { status } = await checkSubscriptionStatus(user.id);
 
-    if (subs?.status === "active") {
+    if (status === "active") {
       navigate({ to: "/dashboard", replace: true });
     } else {
       navigate({ to: "/verify-phone", replace: true });
@@ -235,7 +234,7 @@ function AuthPage() {
           <Logo onDark />
           <div className="max-w-md text-primary-foreground">
             <h1 className="text-4xl font-bold leading-tight xl:text-5xl">Kazi iko. Find work near you today.</h1>
-            <p className="mt-4 text-lg text-primary-foreground/85">
+            <p className="mt-4 text-lg text-primary-foreground/80">
               Waiters, drivers, guards, shop attendants, online jobs and professional roles in all 47 counties.
             </p>
             <ul className="mt-6 space-y-2 text-sm text-primary-foreground/90">
