@@ -6,7 +6,9 @@ export const Route = createFileRoute("/_authenticated")({
   ssr: false,
   beforeLoad: async () => {
     const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) throw redirect({ to: "/auth" });
+    if (error || !data.user) {
+      throw redirect({ to: "/auth" });
+    }
 
     const { data: subs } = await supabase
       .from("subscriptions")
@@ -16,6 +18,7 @@ export const Route = createFileRoute("/_authenticated")({
       .limit(1)
       .maybeSingle();
 
+    // FIXED: Strict check. If no subscription, or status is not exactly "active", block access.
     if (!subs || subs.status !== "active") {
       throw redirect({ to: "/verify-phone" });
     }

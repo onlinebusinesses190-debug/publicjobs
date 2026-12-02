@@ -143,7 +143,8 @@ function AuthPage() {
       email: v.email,
       password: v.password,
       options: {
-        emailRedirectTo: window.location.origin,
+        // FIXED: Redirect email confirmation directly to the verify-phone gate
+        emailRedirectTo: `${window.location.origin}/verify-phone`,
         data: {
           first_name: v.first_name,
           last_name: v.last_name,
@@ -165,6 +166,7 @@ function AuthPage() {
     }
     if (data.session) {
       toast.success(`Karibu, ${v.first_name}! Verify your phone to continue.`);
+      // FIXED: Force new signups directly to the verification gate
       navigate({ to: "/verify-phone", replace: true });
     } else {
       setCheckEmail(true);
