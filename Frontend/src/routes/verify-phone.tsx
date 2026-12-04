@@ -48,7 +48,56 @@ function VerifyPhonePage() {
 
       if (subs?.status === "pending") {
         setStep("polling");
+        setIsPolling(true);
+        startPolling();
         return;
+      }
+
+      // Email-confirmed users may land here without the immediate post-signup API call.
+      // Automatically initiate Ratiba from their profile phone so they do not need a second action.
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("phone")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      const profilePhone = normalizePhone(profile?.phone || "");
+      if (!profilePhone) {
+        setStep("phone");
+        return;
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        navigate({ to: "/auth", replace: true });
+        return;
+      }
+
+      setPhoneNumber(profilePhone);
+      try {
+        const res = await fetch(`${API_URL}/api/subscribe`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+          body: JSON.stringify({ phone: profilePhone, userId: user.id }),
+        });
+
+        const data = await res.json();
+
+        if (res.status === 409) {
+          setStep("polling");
+          setIsPolling(true);
+          startPolling();
+          setIsLoading(false);
+          return;
+        }
+
+        if (!res.ok) {
+          setErrorMessage(data.message || "Could not initiate M-PESA verification");
+          setStep("error");
+        }
+      } catch (error: any) {
+        setErrorMessage(error.message || "Could not initiate M-PESA verification");
+        setStep("error");
       }
     };
     check();
@@ -102,6 +151,14 @@ function VerifyPhonePage() {
       });
 
       const data = await res.json();
+
+      if (res.status === 409) {
+        setStep("polling");
+        setIsPolling(true);
+        startPolling();
+        setIsLoading(false);
+        return;
+      }
 
       if (!res.ok) {
         setErrorMessage(data.message || "Subscription failed");

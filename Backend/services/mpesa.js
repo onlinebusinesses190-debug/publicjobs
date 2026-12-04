@@ -62,7 +62,7 @@ export async function getMpesaToken() {
   }
 }
 
-export async function initiateStandingOrder(phoneNumber, amount = 10, userId) {
+export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
   if (!userId) throw new Error("userId is required");
 
   const numericAmount = Number(amount);

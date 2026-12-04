@@ -50,17 +50,59 @@ function normalizePhoneNumber(phoneNumber) {
   return null;
 }
 
+function findReferenceValue(payload, referenceNames) {
+  if (!payload || typeof payload !== "object") return undefined;
+
+  const items = [];
+  const collect = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(collect);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+
+    const name = value.Name ?? value.name;
+    if (name && referenceNames.some((candidate) => String(name).toLowerCase().includes(candidate.toLowerCase()))) {
+      const referenceValue = value.Value ?? value.value;
+      if (referenceValue !== undefined && referenceValue !== null) items.push(String(referenceValue));
+    }
+
+    Object.values(value).forEach(collect);
+  };
+
+  collect(payload);
+  return items[0];
+}
+
 router.post("/api/mpesa/subscribe", async (req, res) => {
   let supabase;
 
   try {
-    const { phoneNumber, userId } = req.body || {};
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Missing or invalid authorization header",
+      });
+    }
+
+    supabase = getSupabaseClient();
+    const accessToken = authHeader.slice(7);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    if (authError || !user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired session",
+      });
+    }
+
+    const { phoneNumber } = req.body || {};
     const amount = req.body?.amount;
 
-    if (!phoneNumber || !userId) {
+    if (!phoneNumber) {
       return res.status(400).json({
         success: false,
-        message: "phoneNumber and userId are required",
+        message: "phoneNumber is required",
       });
     }
 
@@ -72,7 +114,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    const subscriptionAmount = amount === undefined ? 10 : Number(amount);
+    const subscriptionAmount = amount === undefined ? 20 : Number(amount);
     if (!Number.isInteger(subscriptionAmount) || subscriptionAmount < 1) {
       return res.status(400).json({
         success: false,
@@ -80,9 +122,31 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    supabase = getSupabaseClient();
+    const { data: existingSubs } = await supabase
+      .from("subscriptions")
+      .select("status, phone_number, created_at")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (existingSubs?.status === "active") {
+      return res.status(200).json({
+        success: true,
+        message: "Phone already verified.",
+        alreadyVerified: true,
+      });
+    }
+
+    if (existingSubs?.status === "pending") {
+      return res.status(409).json({
+        success: false,
+        message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
+      });
+    }
+
     const { error: insertError } = await supabase.from("subscriptions").insert({
-      user_id: String(userId),
+      user_id: user.id,
       phone_number: normalizedPhone,
       status: "pending",
     });
@@ -98,10 +162,10 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     const mpesaResponse = await initiateStandingOrder(
       normalizedPhone,
       subscriptionAmount,
-      String(userId),
+      user.id,
     );
 
-    console.log(`STK Push initiated for user ${String(userId)}`);
+    console.log(`STK Push initiated for user ${user.id}`);
 
     return res.status(200).json({
       success: true,
@@ -111,15 +175,19 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
   } catch (error) {
     console.error("Subscription endpoint failed:", error);
 
-    if (supabase && req.body?.userId) {
-      const { error: updateError } = await supabase
-        .from("subscriptions")
-        .update({ status: "failed" })
-        .eq("user_id", String(req.body.userId))
-        .eq("status", "pending");
-
-      if (updateError) {
-        console.error("Could not mark the subscription as failed:", updateError);
+    if (supabase && req.headers.authorization) {
+      try {
+        const accessToken = req.headers.authorization.slice(7);
+        const { data: { user } } = await supabase.auth.getUser(accessToken);
+        if (user) {
+          await supabase
+            .from("subscriptions")
+            .update({ status: "failed" })
+            .eq("user_id", user.id)
+            .eq("status", "pending");
+        }
+      } catch (innerError) {
+        console.error("Could not mark the subscription as failed:", innerError);
       }
     }
 
@@ -316,17 +384,12 @@ router.post("/api/mpesa/callback", async (req, res) => {
     ]);
     const resultCodeValue = findPayloadValue(payload, ["ResultCode"]);
     const resultDescription = findPayloadValue(payload, ["ResultDesc"]);
-    const accountReference = findPayloadValue(payload, [
-      "AccountReference",
-      "accountReference",
-      "UserId",
-      "user_id",
-    ]);
-    const callbackPhone = findPayloadValue(payload, [
-      "PhoneNumber",
-      "MSISDN",
-      "PartyA",
-    ]);
+    const accountReference =
+      findPayloadValue(payload, ["AccountReference", "accountReference", "UserId", "user_id"]) ||
+      findReferenceValue(payload, ["AccountReference", "UserId", "User ID"]);
+    const callbackPhone =
+      findPayloadValue(payload, ["PhoneNumber", "MSISDN", "PartyA", "PartyAPhoneNumber"]) ||
+      findReferenceValue(payload, ["PhoneNumber", "MSISDN", "PartyA"]);
 
     console.log(
       `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}`,
@@ -351,7 +414,9 @@ router.post("/api/mpesa/callback", async (req, res) => {
     );
 
     const supabase = getSupabaseClient();
-    const status = isSuccess ? "active" : "failed";
+    const status = isSuccess
+      ? "active"
+      : (resultCode === 1032 || /cancel/i.test(resultDescriptionText) ? "cancelled" : "failed");
 
     // Idempotency: only update subscriptions that are still pending
     let query = supabase
