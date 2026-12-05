@@ -7,13 +7,25 @@
 // the build fails. Never add compression (compressPublicAssets, vite-plugin-compression):
 // hosting already compresses at the edge.
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
-import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { defineConfig } from "vite";
+import viteReact from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { nitro } from "nitro/vite";
 
 export default defineConfig({
   publicDir: "Frontend/public",
-  tanstackStart: {
-    // Redirect TanStack Start's bundled server entry to the backend server wrapper.
-    // nitro/vite builds from this
-    server: { entry: "../Backend/src/server" },
-  },
+  plugins: [
+    tailwindcss(),
+    tanstackStart({
+      srcDirectory: "Frontend",
+      router: {
+        entry: "src/router.tsx",
+        routesDirectory: "src/routes",
+        generatedRouteTree: "src/routeTree.gen.ts",
+      },
+    }),
+    nitro({ preset: "vercel" }),
+    viteReact(),
+  ],
 });
