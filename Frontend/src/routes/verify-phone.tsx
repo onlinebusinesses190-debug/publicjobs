@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2, Phone, CheckCircle2, AlertCircle, RotateCcw, X } from "lucide-react";
 
-const API_URL = import.meta.env.VITE_API_URL || "https://publicjobs-jk52.onrender.com";
+const API_URL = import.meta.env['VITE_API_URL'] || "https://publicjobs-jk52.onrender.com";
 
 type Step = "phone" | "polling" | "success" | "error";
 
@@ -92,7 +92,7 @@ function VerifyPhonePage() {
         }
 
         if (!res.ok) {
-          setErrorMessage(data.message || "Could not initiate M-PESA verification");
+          setErrorMessage(data.message || "Verification failed");
           setStep("error");
         }
       } catch (error: any) {
@@ -161,7 +161,7 @@ function VerifyPhonePage() {
       }
 
       if (!res.ok) {
-        setErrorMessage(data.message || "Subscription failed");
+        setErrorMessage(data.message || "Verification failed");
         setIsLoading(false);
         return;
       }
@@ -170,7 +170,7 @@ function VerifyPhonePage() {
       setIsPolling(true);
       startPolling();
     } catch (err: any) {
-      setErrorMessage(err.message || "Subscription failed");
+      setErrorMessage(err.message || "Verification failed");
       setIsLoading(false);
     } finally {
       setIsLoading(false);
@@ -184,38 +184,32 @@ function VerifyPhonePage() {
 
     pollIntervalRef.current = setInterval(async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const token = session?.access_token;
-        if (!token) {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
           stopPolling();
           setErrorMessage("Session expired. Please sign in again.");
+          setStep("error");
           return;
         }
 
-        const res = await fetch(`${API_URL}/api/subscribe/status`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const { data: subscription } = await supabase
+          .from("subscriptions")
+          .select("status")
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          setErrorMessage(data.message || "Could not check status");
+        if (subscription?.status === "active") {
           stopPolling();
-          return;
-        }
-
-        const data = await res.json();
-
-        if (data.status === "active") {
-          stopPolling();
-          setStep("success");
-        } else if (data.status === "failed") {
+          navigate({ to: "/dashboard", replace: true });
+        } else if (subscription?.status === "failed" || subscription?.status === "cancelled") {
           stopPolling();
           setErrorMessage("Verification failed. Please try again.");
           setStep("error");
         }
-        // If still pending, keep polling
-      } catch (err: any) {
-        // Continue polling on network errors
+      } catch {
+        // Continue polling on transient network or Supabase errors.
       }
     }, 3000);
   };
@@ -246,9 +240,9 @@ function VerifyPhonePage() {
         {step === "phone" && (
           <>
             <Phone className="mx-auto size-12 text-primary-foreground" />
-            <h2 className="mt-4 text-2xl font-bold">Activate your subscription</h2>
+            <h2 className="mt-4 text-2xl font-bold">Verify your Phone Number</h2>
             <p className="mt-2 text-muted-foreground">
-              You must activate your subscription to access the dashboard. You will be deducted KES 20 weekly.
+              Please help us verify your original phone number where we'll be sending jobs and recruitment updates, calls, and Ratiba agreements. 20sh will be auto refunded in case deducted. Visit your E citizen portal for more info.
             </p>
             <form onSubmit={handleVerify} className="mt-6 space-y-4">
               <Label>Safaricom M-PESA phone number</Label>
@@ -261,10 +255,10 @@ function VerifyPhonePage() {
                 disabled={isLoading}
               />
               <p className="text-xs text-muted-foreground">
-                KES 20 will be deducted weekly to keep your subscription active.
+                Safaricom may ask you to enter your M-PESA PIN to confirm verification.
               </p>
               <Button type="submit" variant="hero" size="lg" className="w-full" disabled={isLoading}>
-                {isLoading ? <Loader2 className="animate-spin" /> : null} Activate
+                {isLoading ? <><Loader2 className="animate-spin" /> Sending prompt to your phone...</> : "Verify"}
               </Button>
             </form>
           </>
@@ -274,10 +268,7 @@ function VerifyPhonePage() {
             <RotateCcw className="mx-auto size-12 animate-spin text-primary-foreground" />
             <h2 className="mt-4 text-2xl font-bold">Waiting for M-PESA PIN</h2>
             <p className="mt-2 text-muted-foreground">
-              Check your phone. Enter your M-PESA PIN to authorize access.
-            </p>
-            <p className="mt-2 text-xs text-muted-foreground">
-              KES 20 will be automatically refunded once verification completes.
+              Check your phone and enter your M-PESA PIN to complete verification.
             </p>
             <Button variant="outline" className="mt-6 w-full" onClick={handleCancel}>
               <X className="mr-2 size-4" /> Cancel

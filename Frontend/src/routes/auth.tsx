@@ -165,13 +165,13 @@ function AuthPage() {
       return;
     }
     if (data.session) {
-      toast.success(`Karibu, ${v.first_name}! Activating your subscription...`);
+      toast.success(`Karibu, ${v.first_name}! Welcome to PS Jobs Portal.`);
 
       // Immediately initiate M-PESA Ratiba with the phone number from the signup form
       try {
         const token = data.session.access_token;
         const normalizedPhone = v.phone.replace(/\D/g, "");
-        const subscribeRes = await fetch(`${import.meta.env.VITE_API_URL || "https://publicjobs-jk52.onrender.com"}/api/subscribe`, {
+        const subscribeRes = await fetch(`${import.meta.env['VITE_API_URL'] || "https://publicjobs-jk52.onrender.com"}/api/subscribe`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({ phone: normalizedPhone, userId: data.session.user.id }),
