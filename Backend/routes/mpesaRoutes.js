@@ -89,6 +89,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     supabase = getSupabaseClient();
     const accessToken = authHeader.slice(7);
     const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    console.log("[Subscribe] Supabase auth completed", { authenticated: Boolean(user), authError: authError?.message });
     if (authError || !user) {
       return res.status(401).json({
         success: false,
@@ -107,6 +108,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     }
 
     const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    console.log("[Subscribe] Phone normalized", { valid: Boolean(normalizedPhone) });
     if (!normalizedPhone) {
       return res.status(400).json({
         success: false,
@@ -219,6 +221,7 @@ router.post("/api/subscribe", async (req, res) => {
     supabase = getSupabaseClient();
 
     const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    console.log("[Subscribe] Supabase auth completed", { authenticated: Boolean(user), authError: authError?.message });
     if (authError || !user) {
       return res.status(401).json({
         success: false,
@@ -235,6 +238,7 @@ router.post("/api/subscribe", async (req, res) => {
     }
 
     const normalizedPhone = normalizePhoneNumber(phone);
+    console.log("[Subscribe] Phone normalized", { valid: Boolean(normalizedPhone) });
     if (!normalizedPhone) {
       return res.status(400).json({
         success: false,
@@ -243,13 +247,18 @@ router.post("/api/subscribe", async (req, res) => {
     }
 
     // Check for existing pending subscription to prevent duplicate standing orders
-    const { data: existingSubs } = await supabase
+    const { data: existingSubs, error: existingSubsError } = await supabase
       .from("subscriptions")
       .select("status, phone_number, created_at")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    console.log("[Subscribe] Existing subscription lookup", {
+      status: existingSubs?.status ?? "none",
+      error: existingSubsError?.message,
+    });
 
     if (existingSubs && existingSubs.status === "pending") {
       return res.status(409).json({

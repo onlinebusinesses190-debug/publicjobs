@@ -94,7 +94,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       ReceiverPartyName: String(shortcode),
       PartyA: formattedPhone,
       Amount: numericAmount,
-      Frequency: 1,
+      Frequency: 2,
       AccountReference: String(userId),
       TransactionDesc: "KaziLink Subscription",
       CallBackURL: callbackUrl,
@@ -106,6 +106,14 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     const baseUrl = isProduction()
       ? "https://api.safaricom.co.ke"
       : "https://sandbox.safaricom.co.ke";
+
+    console.log("[Ratiba] Calling Safaricom standing-order API", {
+      environment: process.env.MPESA_ENV || "sandbox",
+      phoneSuffix: formattedPhone.slice(-4),
+      amount: numericAmount,
+      frequency: 2,
+      callbackHost: new URL(callbackUrl).host,
+    });
 
     const response = await axios.post(
       `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
@@ -120,6 +128,10 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     );
 
     console.log(`M-Pesa standing order initiated for user ${userId}`);
+    console.log("[Ratiba] Safaricom standing-order API response", {
+      httpStatus: response.status,
+      data: response.data,
+    });
     return response.data;
   } catch (error) {
     const safaricomMessage = error.response?.data;
