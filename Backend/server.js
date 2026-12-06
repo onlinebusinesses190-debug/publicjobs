@@ -18,8 +18,35 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use((req, res, next) => {
+  console.log(`[Backend] ${req.method} ${req.originalUrl}`);
+  next();
+});
+
 app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok" });
+});
+
+app.get("/api/config/status", (_req, res) => {
+  const callbackUrl = process.env.MPESA_CALLBACK_URL || "";
+  let callbackHost = null;
+  try {
+    callbackHost = callbackUrl ? new URL(callbackUrl).host : null;
+  } catch {
+    callbackHost = null;
+  }
+
+  res.status(200).json({
+    mpesaEnvironment: process.env.MPESA_ENV || "sandbox",
+    mpesaConsumerKeySet: Boolean(process.env.MPESA_CONSUMER_KEY),
+    mpesaConsumerSecretSet: Boolean(process.env.MPESA_CONSUMER_SECRET),
+    mpesaShortcodeSet: Boolean(process.env.MPESA_SHORTCODE),
+    mpesaPasskeySet: Boolean(process.env.MPESA_PASSKEY),
+    mpesaCallbackUrlSet: Boolean(callbackUrl),
+    mpesaCallbackHost: callbackHost,
+    supabaseUrlSet: Boolean(process.env.SUPABASE_URL),
+    supabaseServiceRoleKeySet: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+  });
 });
 
 app.use(mpesaRoutes);

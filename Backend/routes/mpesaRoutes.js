@@ -199,6 +199,11 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
 });
 
 router.post("/api/subscribe", async (req, res) => {
+  console.log("[Subscribe] Request received", {
+    hasAuthorization: Boolean(req.headers.authorization),
+    hasPhone: Boolean(req.body?.phone),
+  });
+
   let supabase;
 
   try {
@@ -367,6 +372,8 @@ router.get("/api/subscribe/status", async (req, res) => {
 });
 
 router.post("/api/mpesa/callback", async (req, res) => {
+  console.log("[M-Pesa Callback] Request received");
+
   try {
     const payload = req.body;
 
