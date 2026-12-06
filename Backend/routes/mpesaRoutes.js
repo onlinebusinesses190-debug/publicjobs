@@ -1,6 +1,6 @@
 import express from "express";
 import { createClient } from "@supabase/supabase-js";
-import { initiateStandingOrder } from "../services/mpesa.js";
+import { getMpesaToken, initiateStandingOrder } from "../services/mpesa.js";
 
 const router = express.Router();
 
@@ -475,6 +475,23 @@ router.post("/api/mpesa/callback", async (req, res) => {
     return res.status(200).json({
       ResultCode: 0,
       ResultDesc: "Success",
+    });
+  }
+});
+
+router.get("/api/mpesa/test-auth", async (_req, res) => {
+  try {
+    await getMpesaToken();
+    return res.status(200).json({
+      success: true,
+      message: "Safaricom OAuth authentication succeeded",
+      environment: process.env.MPESA_ENV || "sandbox",
+    });
+  } catch (error) {
+    console.error("[M-Pesa Test Auth] Failed:", error.message);
+    return res.status(502).json({
+      success: false,
+      message: error.message || "Safaricom OAuth authentication failed",
     });
   }
 });
