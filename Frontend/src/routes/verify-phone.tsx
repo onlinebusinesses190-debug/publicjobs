@@ -266,8 +266,7 @@ function VerifyPhonePage() {
         {step === "polling" && (
           <>
             <RotateCcw className="mx-auto size-12 animate-spin text-primary-foreground" />
-            <h2 className="mt-4 text-2xl font-bold">Waiting for M-PESA PIN</h2>
-            <p className="mt-2 text-muted-foreground">
+            <p className="mt-4 text-lg font-semibold">
               Check your phone and enter your M-PESA PIN to complete verification.
             </p>
             <Button variant="outline" className="mt-6 w-full" onClick={handleCancel}>
