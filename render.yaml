@@ -20,8 +20,10 @@ services:
       - key: MPESA_CALLBACK_URL
         value: https://publicjobs-jk52.onrender.com/api/mpesa/callback
       - key: SUPABASE_URL
-        sync: false
+        value: https://xpjvrkpobgpnfyyxwaux.supabase.co
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: FRONTEND_URL
         value: https://governmentpublicjobs.vercel.app
+      - key: SUPABASE_PROJECT_ID
+        value: xpjvrkpobgpnfyyxwaux

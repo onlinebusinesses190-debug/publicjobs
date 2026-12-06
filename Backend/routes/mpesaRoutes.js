@@ -5,7 +5,11 @@ import { getMpesaToken, initiateStandingOrder } from "../services/mpesa.js";
 const router = express.Router();
 
 function getSupabaseClient() {
-  const supabaseUrl = process.env.SUPABASE_URL;
+  const configuredUrl = process.env.SUPABASE_URL;
+  const projectId = process.env.SUPABASE_PROJECT_ID;
+  const supabaseUrl = configuredUrl?.includes("lovable.cloud") && projectId
+    ? `https://${projectId}.supabase.co`
+    : configuredUrl;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!supabaseUrl || !serviceRoleKey) {
@@ -501,6 +505,28 @@ router.get("/api/mpesa/test-auth", async (_req, res) => {
     return res.status(502).json({
       success: false,
       message: error.message || "Safaricom OAuth authentication failed",
+    });
+  }
+});
+
+router.get("/api/test-supabase", async (_req, res) => {
+  try {
+    const supabase = getSupabaseClient();
+    const { error } = await supabase
+      .from("subscriptions")
+      .select("id", { head: true, count: "exact" });
+
+    if (error) throw error;
+
+    return res.status(200).json({
+      success: true,
+      message: "Supabase REST and service role authentication succeeded",
+    });
+  } catch (error) {
+    console.error("[Supabase Test] Failed:", error.message);
+    return res.status(502).json({
+      success: false,
+      message: error.message || "Supabase REST authentication failed",
     });
   }
 });

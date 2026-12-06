@@ -36,6 +36,19 @@ app.get("/api/config/status", (_req, res) => {
     callbackHost = null;
   }
 
+  let supabaseHost = null;
+  try {
+    const configuredUrl = process.env.SUPABASE_URL || "";
+    const projectId = process.env.SUPABASE_PROJECT_ID;
+    const effectiveUrl =
+      configuredUrl.includes("lovable.cloud") && projectId
+        ? `https://${projectId}.supabase.co`
+        : configuredUrl;
+    supabaseHost = effectiveUrl ? new URL(effectiveUrl).host : null;
+  } catch {
+    supabaseHost = null;
+  }
+
   res.status(200).json({
     mpesaEnvironment: process.env.MPESA_ENV || "sandbox",
     mpesaConsumerKeySet: Boolean(process.env.MPESA_CONSUMER_KEY),
@@ -46,6 +59,8 @@ app.get("/api/config/status", (_req, res) => {
     mpesaCallbackHost: callbackHost,
     supabaseUrlSet: Boolean(process.env.SUPABASE_URL),
     supabaseServiceRoleKeySet: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    supabaseHost,
+    supabaseCanonicalHost: supabaseHost?.endsWith(".supabase.co") === true,
   });
 });
 
