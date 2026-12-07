@@ -39,7 +39,7 @@ app.get("/api/config/status", (_req, res) => {
   let supabaseHost = null;
   try {
     const configuredUrl = process.env.SUPABASE_URL || "";
-    const projectId = process.env.SUPABASE_PROJECT_ID;
+    const projectId = process.env.SUPABASE_PROJECT_ID || "qazyygsxlgaqfanhjema";
     const effectiveUrl =
       configuredUrl.includes("lovable.cloud") && projectId
         ? `https://${projectId}.supabase.co`

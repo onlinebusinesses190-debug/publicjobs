@@ -6,7 +6,7 @@ const router = express.Router();
 
 function getSupabaseClient() {
   const configuredUrl = process.env.SUPABASE_URL;
-  const projectId = process.env.SUPABASE_PROJECT_ID;
+  const projectId = process.env.SUPABASE_PROJECT_ID || "qazyygsxlgaqfanhjema";
   const supabaseUrl = configuredUrl?.includes("lovable.cloud") && projectId
     ? `https://${projectId}.supabase.co`
     : configuredUrl;
@@ -527,6 +527,42 @@ router.get("/api/test-supabase", async (_req, res) => {
     return res.status(502).json({
       success: false,
       message: error.message || "Supabase REST authentication failed",
+    });
+  }
+});
+
+router.post("/api/test-auth-token", async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith("Bearer ")) {
+    return res.status(401).json({ success: false, message: "Bearer token required" });
+  }
+
+  const token = authHeader.slice(7);
+  let issuer = null;
+  let subject = null;
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64").toString("utf8"));
+    issuer = payload.iss || null;
+    subject = payload.sub || null;
+  } catch {
+    // The full token is never logged or returned.
+  }
+
+  try {
+    const supabase = getSupabaseClient();
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    return res.status(error || !user ? 401 : 200).json({
+      success: Boolean(user),
+      issuer,
+      subject,
+      authError: error?.message || null,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      issuer,
+      subject,
+      authError: error.message || "Token validation failed",
     });
   }
 });
