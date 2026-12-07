@@ -115,6 +115,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       frequency: 2,
       callbackHost: new URL(callbackUrl).host,
     });
+    console.log("Sending request to Safaricom...", payload);
 
     const response = await axios.post(
       `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
@@ -128,15 +129,13 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       },
     );
 
+    console.log("Safaricom Response:", response.data);
     console.log(`M-Pesa standing order initiated for user ${userId}`);
-    console.log("[Ratiba] Safaricom standing-order API response", {
-      httpStatus: response.status,
-      data: response.data,
-    });
     return response.data;
   } catch (error) {
     const safaricomMessage = error.response?.data;
     console.error("M-Pesa standing order initiation failed:", safaricomMessage || error.message);
+    console.error("Safaricom Error:", error.response?.data || error.message);
     throw new Error(
       safaricomMessage?.errorMessage ||
       safaricomMessage?.ResponseDescription ||

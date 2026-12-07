@@ -4,7 +4,9 @@ create table if not exists public.subscriptions (
   phone_number text not null,
   status text not null default 'pending'
     check (status in ('active', 'pending', 'cancelled', 'failed')),
-  created_at timestamptz not null default timezone('utc', now())
+  created_at timestamptz not null default timezone('utc', now()),
+  checkout_request_id text,
+  merchant_request_id text
 );
 
 create index if not exists subscriptions_user_id_idx

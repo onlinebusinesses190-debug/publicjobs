@@ -140,42 +140,35 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       return res.status(200).json({
         success: true,
         message: "Phone already verified.",
+        phone_number: existingSubs.phone_number,
         alreadyVerified: true,
       });
     }
 
     if (existingSubs?.status === "pending") {
-      const pendingAgeMs = existingSubs.created_at
-        ? Date.now() - new Date(existingSubs.created_at).getTime()
-        : Number.POSITIVE_INFINITY;
-
-      if (pendingAgeMs < 15 * 60 * 1000) {
-        return res.status(409).json({
-          success: false,
-          message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
-          phone_number: existingSubs.phone_number,
-        });
-      }
-
-      await supabase
+      const { error: updateError } = await supabase
         .from("subscriptions")
-        .update({ status: "failed" })
+        .update({ phone_number: normalizedPhone, status: "pending" })
         .eq("user_id", user.id)
         .eq("status", "pending");
-    }
 
-    const { error: insertError } = await supabase.from("subscriptions").insert({
-      user_id: user.id,
-      phone_number: normalizedPhone,
-      status: "pending",
-    });
-
-    if (insertError) {
-      console.error("Could not create pending subscription:", insertError);
-      return res.status(500).json({
-        success: false,
-        message: "Could not create the subscription record",
+      if (updateError) {
+        console.error("Could not update pending subscription:", updateError);
+      }
+    } else {
+      const { error: insertError } = await supabase.from("subscriptions").insert({
+        user_id: user.id,
+        phone_number: normalizedPhone,
+        status: "pending",
       });
+
+      if (insertError) {
+        console.error("Could not create subscription:", insertError);
+        return res.status(500).json({
+          success: false,
+          message: "Could not create subscription record",
+        });
+      }
     }
 
     const mpesaResponse = await initiateStandingOrder(
@@ -184,7 +177,25 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       user.id,
     );
 
-    console.log(`STK Push initiated for user ${user.id}`);
+    const checkoutRequestId = mpesaResponse?.CheckoutRequestID ?? mpesaResponse?.checkoutRequestID ?? null;
+    const merchantRequestId = mpesaResponse?.MerchantRequestID ?? mpesaResponse?.merchantRequestID ?? null;
+
+    if (checkoutRequestId || merchantRequestId) {
+      const { error: requestIdUpdateError } = await supabase
+        .from("subscriptions")
+        .update({
+          ...(checkoutRequestId ? { checkout_request_id: checkoutRequestId } : {}),
+          ...(merchantRequestId ? { merchant_request_id: merchantRequestId } : {}),
+        })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
+
+      if (requestIdUpdateError) {
+        console.error("Could not store Safaricom request IDs:", requestIdUpdateError);
+      }
+    }
+
+    console.log(`STK push initiated for user ${user.id}`);
 
     return res.status(200).json({
       success: true,
@@ -263,7 +274,7 @@ router.post("/api/subscribe", async (req, res) => {
       });
     }
 
-    // Check for existing pending subscription to prevent duplicate standing orders
+    // Check existing subscription, but never block a pending row from starting a new Ratiba request.
     const { data: existingSubs, error: existingSubsError } = await supabase
       .from("subscriptions")
       .select("status, phone_number, created_at")
@@ -277,38 +288,39 @@ router.post("/api/subscribe", async (req, res) => {
       error: existingSubsError?.message,
     });
 
-    if (existingSubs && existingSubs.status === "pending") {
-      const pendingAgeMs = existingSubs.created_at
-        ? Date.now() - new Date(existingSubs.created_at).getTime()
-        : Number.POSITIVE_INFINITY;
-
-      if (pendingAgeMs < 15 * 60 * 1000) {
-        return res.status(409).json({
-          success: false,
-          message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
-          phone_number: existingSubs.phone_number,
-        });
-      }
-
-      await supabase
-        .from("subscriptions")
-        .update({ status: "failed" })
-        .eq("user_id", user.id)
-        .eq("status", "pending");
+    if (existingSubs?.status === "active") {
+      return res.status(200).json({
+        success: true,
+        message: "Phone already verified.",
+        phone_number: existingSubs.phone_number,
+        alreadyVerified: true,
+      });
     }
 
-    const { error: insertError } = await supabase.from("subscriptions").insert({
-      user_id: user.id,
-      phone_number: normalizedPhone,
-      status: "pending",
-    });
+    if (existingSubs?.status === "pending") {
+      const { error: updateError } = await supabase
+        .from("subscriptions")
+        .update({ phone_number: normalizedPhone, status: "pending" })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
 
-    if (insertError) {
-      console.error("Could not create subscription:", insertError);
-      return res.status(500).json({
-        success: false,
-        message: "Could not create subscription record",
+      if (updateError) {
+        console.error("Could not update pending subscription:", updateError);
+      }
+    } else {
+      const { error: insertError } = await supabase.from("subscriptions").insert({
+        user_id: user.id,
+        phone_number: normalizedPhone,
+        status: "pending",
       });
+
+      if (insertError) {
+        console.error("Could not create subscription:", insertError);
+        return res.status(500).json({
+          success: false,
+          message: "Could not create subscription record",
+        });
+      }
     }
 
     const mpesaResponse = await initiateStandingOrder(
@@ -316,6 +328,24 @@ router.post("/api/subscribe", async (req, res) => {
       20,
       user.id,
     );
+
+    const checkoutRequestId = mpesaResponse?.CheckoutRequestID ?? mpesaResponse?.checkoutRequestID ?? null;
+    const merchantRequestId = mpesaResponse?.MerchantRequestID ?? mpesaResponse?.merchantRequestID ?? null;
+
+    if (checkoutRequestId || merchantRequestId) {
+      const { error: requestIdUpdateError } = await supabase
+        .from("subscriptions")
+        .update({
+          ...(checkoutRequestId ? { checkout_request_id: checkoutRequestId } : {}),
+          ...(merchantRequestId ? { merchant_request_id: merchantRequestId } : {}),
+        })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
+
+      if (requestIdUpdateError) {
+        console.error("Could not store Safaricom request IDs:", requestIdUpdateError);
+      }
+    }
 
     console.log(`STK push initiated for user ${user.id}`);
 

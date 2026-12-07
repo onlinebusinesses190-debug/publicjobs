@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
   phone_number text NOT NULL,
   status text NOT NULL DEFAULT 'pending'
     CHECK (status IN ('active', 'pending', 'cancelled', 'failed')),
-  created_at timestamptz NOT NULL DEFAULT timezone('utc', now())
+  created_at timestamptz NOT NULL DEFAULT timezone('utc', now()),
+  checkout_request_id text,
+  merchant_request_id text
 );
 ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
 

@@ -331,6 +331,10 @@ grant usage on schema public to service_role, authenticated;
 grant select, insert, update, delete on table public.subscriptions to service_role;
 grant select on table public.subscriptions to authenticated;
 
+alter table public.subscriptions
+  add column if not exists checkout_request_id text,
+  add column if not exists merchant_request_id text;
+
 -- ============================================
 -- Done
 -- ============================================
