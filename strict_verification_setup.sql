@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
 );
 ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
 
+GRANT USAGE ON SCHEMA public TO service_role, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.subscriptions TO service_role;
+GRANT SELECT ON TABLE public.subscriptions TO authenticated;
+
 CREATE INDEX IF NOT EXISTS subscriptions_user_id_idx ON public.subscriptions (user_id);
 CREATE INDEX IF NOT EXISTS subscriptions_status_idx ON public.subscriptions (status);
 

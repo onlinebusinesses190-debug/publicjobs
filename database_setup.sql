@@ -327,6 +327,10 @@ create index if not exists subscriptions_status_idx on public.subscriptions (sta
 
 alter table public.subscriptions enable row level security;
 
+grant usage on schema public to service_role, authenticated;
+grant select, insert, update, delete on table public.subscriptions to service_role;
+grant select on table public.subscriptions to authenticated;
+
 -- ============================================
 -- Done
 -- ============================================
