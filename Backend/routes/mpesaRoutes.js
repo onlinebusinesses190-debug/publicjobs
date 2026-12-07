@@ -402,8 +402,17 @@ router.post("/api/mpesa/callback", async (req, res) => {
       "CheckoutRequestID",
       "CheckoutRequestId",
     ]);
-    const resultCodeValue = findPayloadValue(payload, ["ResultCode"]);
-    const resultDescription = findPayloadValue(payload, ["ResultDesc"]);
+    const resultCodeValue = findPayloadValue(payload, [
+      "ResultCode",
+      "ResponseCode",
+      "responseCode",
+    ]);
+    const resultDescription = findPayloadValue(payload, [
+      "ResultDesc",
+      "ResponseDescription",
+      "responseDescription",
+      "ResponseDesc",
+    ]);
     const accountReference =
       findPayloadValue(payload, ["AccountReference", "accountReference", "UserId", "user_id"]) ||
       findReferenceValue(payload, ["AccountReference", "UserId", "User ID"]);

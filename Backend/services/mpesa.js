@@ -84,21 +84,21 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     const endDate = new Date(today);
     endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
 
+    const standingOrderName = `PSJobs-${String(userId).replace(/-/g, "").slice(-8)}`;
+
     const payload = {
-      StandingOrderName: `KaziLink-${userId}`,
+      StandingOrderName: standingOrderName,
       StartDate: formatDate(today),
-      StartTime: "0240",
       EndDate: formatDate(endDate),
       BusinessShortCode: String(shortcode),
       TransactionType: "Standing Order Customer Pay Bill",
       ReceiverPartyName: String(shortcode),
       PartyA: formattedPhone,
       Amount: numericAmount,
-      Frequency: 2,
+      Frequency: "2",
       AccountReference: String(userId),
-      TransactionDesc: "KaziLink Subscription",
+      TransactionDesc: "PS Jobs Ratiba",
       CallBackURL: callbackUrl,
-      CallbackURL: callbackUrl,
       Password: password,
       Timestamp: timestamp,
     };
