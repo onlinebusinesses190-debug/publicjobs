@@ -145,10 +145,23 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     }
 
     if (existingSubs?.status === "pending") {
-      return res.status(409).json({
-        success: false,
-        message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
-      });
+      const pendingAgeMs = existingSubs.created_at
+        ? Date.now() - new Date(existingSubs.created_at).getTime()
+        : Number.POSITIVE_INFINITY;
+
+      if (pendingAgeMs < 15 * 60 * 1000) {
+        return res.status(409).json({
+          success: false,
+          message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
+          phone_number: existingSubs.phone_number,
+        });
+      }
+
+      await supabase
+        .from("subscriptions")
+        .update({ status: "failed" })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
     }
 
     const { error: insertError } = await supabase.from("subscriptions").insert({
@@ -265,20 +278,23 @@ router.post("/api/subscribe", async (req, res) => {
     });
 
     if (existingSubs && existingSubs.status === "pending") {
-      return res.status(409).json({
-        success: false,
-        message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
-        phone_number: existingSubs.phone_number,
-      });
-    }
+      const pendingAgeMs = existingSubs.created_at
+        ? Date.now() - new Date(existingSubs.created_at).getTime()
+        : Number.POSITIVE_INFINITY;
 
-    if (existingSubs && existingSubs.status === "active") {
-      return res.status(200).json({
-        success: true,
-        message: "Phone already verified.",
-        phone_number: existingSubs.phone_number,
-        alreadyVerified: true,
-      });
+      if (pendingAgeMs < 15 * 60 * 1000) {
+        return res.status(409).json({
+          success: false,
+          message: "Verification already in progress. Complete the M-Pesa authorization on your phone.",
+          phone_number: existingSubs.phone_number,
+        });
+      }
+
+      await supabase
+        .from("subscriptions")
+        .update({ status: "failed" })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
     }
 
     const { error: insertError } = await supabase.from("subscriptions").insert({
