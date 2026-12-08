@@ -74,8 +74,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
 
   try {
     const accessToken = await getMpesaToken();
-    const tillNumber = "4574053";
-    const shortcode = tillNumber;
+    const shortcode = requireEnvironment("MPESA_SHORTCODE");
     const passkey = requireEnvironment("MPESA_PASSKEY");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
     const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, "").slice(0, 14);
@@ -85,24 +84,31 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     const endDate = new Date(today);
     endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
 
-    const uniqueId = `${String(userId).replace(/-/g, "").slice(-8)}${Date.now().toString().slice(-6)}`;
-    const standingOrderName = `PSJobs-${uniqueId}`;
-    const accountReference = String(userId).replace(/-/g, "").slice(0, 12);
-    const transactionDesc = "PSJobs".slice(0, 13);
+    // StartTime: current UTC time + 2 minutes, formatted as HHMM
+    const startTime = new Date(Date.now() + 2 * 60 * 1000);
+    const startTimeStr = `${String(startTime.getUTCHours()).padStart(2, "0")}${String(startTime.getUTCMinutes()).padStart(2, "0")}`;
+
+    // Unique standing order name and account reference
+    const uniqueSuffix = Date.now().toString().slice(-6);
+    const cleanUserId = String(userId).replace(/-/g, "");
+    const standingOrderName = `PSJobs-${cleanUserId.slice(-8)}-${uniqueSuffix}`;
+    // Full userId (no dashes) as account reference for reliable callback matching
+    const accountReference = cleanUserId;
+    const transactionDesc = "PSJobs Subscription".slice(0, 13);
     const partyNumber = Number(formattedPhone);
 
     const payload = {
       StandingOrderName: standingOrderName,
       StartDate: formatDate(today),
-      StartTime: "0240",
+      StartTime: startTimeStr,
       EndDate: formatDate(endDate),
       BusinessShortCode: String(shortcode),
       TransactionType: "Standing Order Pay Merchant External Third Party",
-      ReceiverPartyName: tillNumber,
+      ReceiverPartyName: String(shortcode),
       ReceiverPartyIdentifierType: 2,
       PartyA: partyNumber,
       Amount: numericAmount,
-      Frequency: "2",
+      Frequency: 2,
       AccountReference: accountReference,
       TransactionDesc: transactionDesc,
       CallBackURL: callbackUrl,
@@ -118,10 +124,9 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       environment: process.env.MPESA_ENV || "sandbox",
       phoneSuffix: formattedPhone.slice(-4),
       amount: numericAmount,
-      frequency: 2,
+      startTime: startTimeStr,
       callbackHost: new URL(callbackUrl).host,
     });
-    console.log("Sending request to Safaricom...", payload);
 
     const response = await axios.post(
       `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
@@ -135,13 +140,15 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       },
     );
 
-    console.log("Safaricom Response:", response.data);
+    console.log("[Ratiba] Safaricom response received", {
+      status: response.status,
+      dataKeys: response.data ? Object.keys(response.data) : null,
+    });
     console.log(`M-Pesa standing order initiated for user ${userId}`);
     return response.data;
   } catch (error) {
     const safaricomMessage = error.response?.data;
     console.error("M-Pesa standing order initiation failed:", safaricomMessage || error.message);
-    console.error("Safaricom Error:", error.response?.data || error.message);
     throw new Error(
       safaricomMessage?.errorMessage ||
       safaricomMessage?.ResponseDescription ||

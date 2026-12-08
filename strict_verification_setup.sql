@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
     CHECK (status IN ('active', 'pending', 'cancelled', 'failed')),
   created_at timestamptz NOT NULL DEFAULT timezone('utc', now()),
   checkout_request_id text,
-  merchant_request_id text
+  merchant_request_id text,
+  safaricom_response text
 );
 ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
 

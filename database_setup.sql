@@ -333,7 +333,8 @@ grant select on table public.subscriptions to authenticated;
 
 alter table public.subscriptions
   add column if not exists checkout_request_id text,
-  add column if not exists merchant_request_id text;
+  add column if not exists merchant_request_id text,
+  add column if not exists safaricom_response text;
 
 -- ============================================
 -- Done

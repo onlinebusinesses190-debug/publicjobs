@@ -179,7 +179,9 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
 
     const checkoutRequestId =
       findPayloadValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
-      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]);
+      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findPayloadValue(mpesaResponse, ["RequestID", "RequestId", "requestID", "requestId"]) ??
+      mpesaResponse?.RequestID ?? mpesaResponse?.RequestId;
     const merchantRequestId =
       mpesaResponse?.MerchantRequestID ??
       mpesaResponse?.MerchantRequestId ??
@@ -189,12 +191,16 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       mpesaResponse?.ResponseHeader?.ResponseRefID ??
       findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
+    // Store the full Safaricom response for debugging and audit
+    const safaricomResponseJson = JSON.stringify(mpesaResponse);
+
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
         .from("subscriptions")
         .update({
-          ...(checkoutRequestId ? { checkout_request_id: checkoutRequestId } : {}),
-          ...(merchantRequestId ? { merchant_request_id: merchantRequestId } : {}),
+          ...(checkoutRequestId ? { checkout_request_id: String(checkoutRequestId) } : {}),
+          ...(merchantRequestId ? { merchant_request_id: String(merchantRequestId) } : {}),
+          safaricom_response: safaricomResponseJson,
         })
         .eq("user_id", user.id)
         .eq("status", "pending");
@@ -207,6 +213,20 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
         userId: user.id,
         checkoutRequestId,
         merchantRequestId,
+      });
+    } else {
+      // Store the response even if we couldn't extract request IDs
+      const { error: responseStoreError } = await supabase
+        .from("subscriptions")
+        .update({ safaricom_response: safaricomResponseJson })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
+      if (responseStoreError) {
+        console.error("Could not store Safaricom response:", responseStoreError);
+      }
+      console.warn("No Safaricom request IDs found in response for user", {
+        userId: user.id,
+        response: safaricomResponseJson.slice(0, 500),
       });
     }
 
@@ -346,7 +366,9 @@ router.post("/api/subscribe", async (req, res) => {
 
     const checkoutRequestId =
       findPayloadValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
-      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]);
+      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findPayloadValue(mpesaResponse, ["RequestID", "RequestId", "requestID", "requestId"]) ??
+      mpesaResponse?.RequestID ?? mpesaResponse?.RequestId;
     const merchantRequestId =
       mpesaResponse?.MerchantRequestID ??
       mpesaResponse?.MerchantRequestId ??
@@ -356,12 +378,16 @@ router.post("/api/subscribe", async (req, res) => {
       mpesaResponse?.ResponseHeader?.ResponseRefID ??
       findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
+    // Store the full Safaricom response for debugging and audit
+    const safaricomResponseJson = JSON.stringify(mpesaResponse);
+
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
         .from("subscriptions")
         .update({
-          ...(checkoutRequestId ? { checkout_request_id: checkoutRequestId } : {}),
-          ...(merchantRequestId ? { merchant_request_id: merchantRequestId } : {}),
+          ...(checkoutRequestId ? { checkout_request_id: String(checkoutRequestId) } : {}),
+          ...(merchantRequestId ? { merchant_request_id: String(merchantRequestId) } : {}),
+          safaricom_response: safaricomResponseJson,
         })
         .eq("user_id", user.id)
         .eq("status", "pending");
@@ -374,6 +400,19 @@ router.post("/api/subscribe", async (req, res) => {
         userId: user.id,
         checkoutRequestId,
         merchantRequestId,
+      });
+    } else {
+      const { error: responseStoreError } = await supabase
+        .from("subscriptions")
+        .update({ safaricom_response: safaricomResponseJson })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
+      if (responseStoreError) {
+        console.error("Could not store Safaricom response:", responseStoreError);
+      }
+      console.warn("No Safaricom request IDs found in response for user", {
+        userId: user.id,
+        response: safaricomResponseJson.slice(0, 500),
       });
     }
 
@@ -474,32 +513,42 @@ router.post("/api/mpesa/callback", async (req, res) => {
       });
     }
 
+    // Store the raw callback for debugging
+    const callbackRaw = JSON.stringify(payload);
+
+    // Extract fields from various possible locations in Safaricom's callback JSON
     const checkoutRequestId =
       findPayloadValue(payload, ["CheckoutRequestID", "CheckoutRequestId"]) ??
-      findReferenceValue(payload, ["CheckoutRequestID", "CheckoutRequestId"]);
-    const resultCodeValue = findPayloadValue(payload, [
-      "ResultCode",
-      "ResponseCode",
-      "responseCode",
-    ]);
-    const resultDescription = findPayloadValue(payload, [
-      "ResultDesc",
-      "ResponseDescription",
-      "responseDescription",
-      "ResponseDesc",
-    ]);
+      findReferenceValue(payload, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findPayloadValue(payload, ["RequestID", "RequestId"]) ??
+      payload?.Body?.stkCallback?.CheckoutRequestID ??
+      payload?.Body?.stkCallback?.CheckoutRequestId;
+
+    const resultCodeValue =
+      findPayloadValue(payload, ["ResultCode", "ResponseCode", "responseCode"]) ??
+      payload?.Body?.stkCallback?.ResultCode;
+
+    const resultDescription =
+      findPayloadValue(payload, ["ResultDesc", "ResponseDescription", "responseDescription", "ResponseDesc"]) ??
+      payload?.Body?.stkCallback?.ResultDesc;
+
     const accountReference =
       findPayloadValue(payload, ["AccountReference", "accountReference", "UserId", "user_id"]) ||
-      findReferenceValue(payload, ["AccountReference", "UserId", "User ID"]);
+      findReferenceValue(payload, ["AccountReference", "UserId", "User ID"]) ||
+      payload?.Body?.stkCallback?.AccountReference;
+
     const callbackPhone =
       findPayloadValue(payload, ["PhoneNumber", "MSISDN", "PartyA", "PartyAPhoneNumber"]) ||
-      findReferenceValue(payload, ["PhoneNumber", "MSISDN", "PartyA"]);
+      findReferenceValue(payload, ["PhoneNumber", "MSISDN", "PartyA"]) ||
+      payload?.Body?.stkCallback?.PhoneNumber;
+
     const merchantRequestId =
       findPayloadValue(payload, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]) ??
-      findReferenceValue(payload, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
+      findReferenceValue(payload, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]) ??
+      payload?.Body?.stkCallback?.MerchantRequestID;
 
     console.log(
-      `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}`,
+      `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}, MerchantRequestID=${merchantRequestId}`,
     );
 
     if (resultCodeValue === undefined) {
@@ -517,7 +566,7 @@ router.post("/api/mpesa/callback", async (req, res) => {
     );
 
     console.log(
-      `Callback processed: ${isSuccess ? "Success" : "Failed"} - ${resultDescriptionText}`,
+      `Callback processed: ${isSuccess ? "Success" : "Failed"} (ResultCode=${resultCode}) - ${resultDescriptionText}`,
     );
 
     const supabase = getSupabaseClient();
@@ -525,23 +574,32 @@ router.post("/api/mpesa/callback", async (req, res) => {
       ? "active"
       : (resultCode === 1032 || /cancel/i.test(resultDescriptionText) ? "cancelled" : "failed");
 
+    // Store callback raw data and attempt to update subscription
     // Idempotency: only update subscriptions that are still pending
     let query = supabase
       .from("subscriptions")
-      .update({ status })
+      .update({ status, safaricom_response: callbackRaw })
       .eq("status", "pending");
 
+    // Match by merchant_request_id first (most reliable for Ratiba)
     if (merchantRequestId) {
       query = query.eq("merchant_request_id", String(merchantRequestId));
-    } else if (checkoutRequestId) {
+    }
+    // Then by checkout_request_id
+    else if (checkoutRequestId) {
       query = query.eq("checkout_request_id", String(checkoutRequestId));
-    } else if (accountReference) {
+    }
+    // Then by accountReference (userId without dashes)
+    else if (accountReference) {
       query = query.eq("user_id", String(accountReference));
-    } else if (callbackPhone) {
+    }
+    // Fallback: match by phone number
+    else if (callbackPhone) {
       const normalizedPhone = normalizePhoneNumber(callbackPhone);
       if (normalizedPhone) {
         query = query.eq("phone_number", normalizedPhone);
       } else if (String(callbackPhone).startsWith("********")) {
+        // Masked phone - try suffix matching
         const suffix = String(callbackPhone).replace(/\D/g, "").slice(-4);
         if (suffix.length === 4) {
           const { data: pendingRows, error: pendingError } = await supabase
@@ -549,8 +607,8 @@ router.post("/api/mpesa/callback", async (req, res) => {
             .select("user_id, phone_number")
             .eq("status", "pending");
 
-          if (!pendingError) {
-            const matches = (pendingRows || []).filter((row) =>
+          if (!pendingError && pendingRows) {
+            const matches = (pendingRows).filter((row) =>
               String(row.phone_number).endsWith(suffix),
             );
 
@@ -558,25 +616,25 @@ router.post("/api/mpesa/callback", async (req, res) => {
               const userIds = matches.map((row) => row.user_id);
               const { error: maskedUpdateError } = await supabase
                 .from("subscriptions")
-                .update({ status })
+                .update({ status, safaricom_response: callbackRaw })
                 .in("user_id", userIds)
                 .eq("status", "pending");
 
               if (maskedUpdateError) {
                 console.error("Could not update subscription from masked callback:", maskedUpdateError);
               } else {
-                console.log(`Subscription status updated to ${status} using masked-phone suffix for ${userIds.length} pending subscription(s)`);
+                console.log(`Subscription status updated to ${status} using masked-phone suffix for ${matches.length} pending subscription(s)`);
               }
             } else {
               console.log("Masked callback did not match any pending subscription");
             }
           }
-        }
 
-        return res.status(200).json({
-          ResultCode: 0,
-          ResultDesc: "Success",
-        });
+          return res.status(200).json({
+            ResultCode: 0,
+            ResultDesc: "Success",
+          });
+        }
       } else {
         console.error("M-Pesa callback contains an invalid phone number");
         return res.status(200).json({
@@ -585,25 +643,26 @@ router.post("/api/mpesa/callback", async (req, res) => {
         });
       }
     } else {
-      console.error("M-Pesa callback did not contain an AccountReference or phone number");
+      console.error("M-Pesa callback did not contain any matching identifier");
       return res.status(200).json({
         ResultCode: 0,
         ResultDesc: "Success",
       });
     }
 
-    const { data: updatedRows, error } = await query.select("user_id, phone_number, status");
+    const { data: updatedRows, error } = await query.select("user_id, phone_number, status, checkout_request_id, merchant_request_id");
 
     if (error) {
       console.error("Could not update subscription status:", error);
     } else if (updatedRows && updatedRows.length > 0) {
       for (const row of updatedRows) {
         console.log(
-          `Subscription status updated to ${status} for user ${row.user_id} (phone ${row.phone_number})`,
+          `Subscription status updated to ${status} for user ${row.user_id} (phone ${row.phone_number}, checkout_request_id=${row.checkout_request_id}, merchant_request_id=${row.merchant_request_id})`,
         );
       }
     } else {
       console.log("No pending subscription matched this callback (already processed or duplicate)");
+      console.debug("Callback identifiers:", { checkoutRequestId, merchantRequestId, accountReference, callbackPhone });
     }
 
     return res.status(200).json({
