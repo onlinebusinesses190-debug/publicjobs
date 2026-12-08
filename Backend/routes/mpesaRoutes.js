@@ -199,7 +199,13 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
 
       if (requestIdUpdateError) {
         console.error("Could not store Safaricom request IDs:", requestIdUpdateError);
+        throw new Error("Could not store Safaricom verification request IDs");
       }
+      console.log("Safaricom request IDs stored for user", {
+        userId: user.id,
+        checkoutRequestId,
+        merchantRequestId,
+      });
     }
 
     console.log(`STK push initiated for user ${user.id}`);
@@ -358,7 +364,13 @@ router.post("/api/subscribe", async (req, res) => {
 
       if (requestIdUpdateError) {
         console.error("Could not store Safaricom request IDs:", requestIdUpdateError);
+        throw new Error("Could not store Safaricom verification request IDs");
       }
+      console.log("Safaricom request IDs stored for user", {
+        userId: user.id,
+        checkoutRequestId,
+        merchantRequestId,
+      });
     }
 
     console.log(`STK push initiated for user ${user.id}`);
@@ -515,12 +527,12 @@ router.post("/api/mpesa/callback", async (req, res) => {
       .update({ status })
       .eq("status", "pending");
 
-    if (accountReference) {
-      query = query.eq("user_id", String(accountReference));
-    } else if (merchantRequestId) {
+    if (merchantRequestId) {
       query = query.eq("merchant_request_id", String(merchantRequestId));
     } else if (checkoutRequestId) {
       query = query.eq("checkout_request_id", String(checkoutRequestId));
+    } else if (accountReference) {
+      query = query.eq("user_id", String(accountReference));
     } else if (callbackPhone) {
       const normalizedPhone = normalizePhoneNumber(callbackPhone);
       if (normalizedPhone) {

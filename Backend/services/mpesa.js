@@ -74,7 +74,8 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
 
   try {
     const accessToken = await getMpesaToken();
-    const shortcode = "3240141";
+    const tillNumber = "4574053";
+    const shortcode = process.env.MPESA_SHORTCODE || tillNumber;
     const passkey = requireEnvironment("MPESA_PASSKEY");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
     const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, "").slice(0, 14);
@@ -97,7 +98,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       EndDate: formatDate(endDate),
       BusinessShortCode: String(shortcode),
       TransactionType: "Standing Order Pay Merchant External Third Party",
-      ReceiverPartyName: "3240141",
+      ReceiverPartyName: tillNumber,
       ReceiverPartyIdentifierType: 2,
       PartyA: partyNumber,
       Amount: numericAmount,
