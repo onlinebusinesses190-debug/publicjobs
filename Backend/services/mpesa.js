@@ -75,7 +75,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
   try {
     const accessToken = await getMpesaToken();
     const tillNumber = "4574053";
-    const shortcode = process.env.MPESA_SHORTCODE || tillNumber;
+    const shortcode = tillNumber;
     const passkey = requireEnvironment("MPESA_PASSKEY");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
     const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, "").slice(0, 14);
