@@ -74,7 +74,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
 
   try {
     const accessToken = await getMpesaToken();
-    const shortcode = requireEnvironment("MPESA_SHORTCODE");
+    const shortcode = "3240141";
     const passkey = requireEnvironment("MPESA_PASSKEY");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
     const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, "").slice(0, 14);
@@ -84,7 +84,11 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     const endDate = new Date(today);
     endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
 
-    const standingOrderName = `PSJobs-${String(userId).replace(/-/g, "").slice(-8)}`;
+    const uniqueId = `${String(userId).replace(/-/g, "").slice(-8)}${Date.now().toString().slice(-6)}`;
+    const standingOrderName = `PSJobs-${uniqueId}`;
+    const accountReference = String(userId).replace(/-/g, "").slice(0, 12);
+    const transactionDesc = "PSJobs".slice(0, 13);
+    const partyNumber = Number(formattedPhone);
 
     const payload = {
       StandingOrderName: standingOrderName,
@@ -92,13 +96,14 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       StartTime: "0240",
       EndDate: formatDate(endDate),
       BusinessShortCode: String(shortcode),
-      TransactionType: "Standing Order Customer Pay Bill",
-      ReceiverPartyName: String(shortcode),
-      PartyA: formattedPhone,
+      TransactionType: "Standing Order Pay Merchant External Third Party",
+      ReceiverPartyName: "3240141",
+      ReceiverPartyIdentifierType: 2,
+      PartyA: partyNumber,
       Amount: numericAmount,
       Frequency: "2",
-      AccountReference: String(userId),
-      TransactionDesc: "PS Jobs Ratiba",
+      AccountReference: accountReference,
+      TransactionDesc: transactionDesc,
       CallBackURL: callbackUrl,
       Password: password,
       Timestamp: timestamp,
