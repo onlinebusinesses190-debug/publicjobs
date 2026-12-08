@@ -177,8 +177,14 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       user.id,
     );
 
-    const checkoutRequestId = mpesaResponse?.CheckoutRequestID ?? mpesaResponse?.checkoutRequestID ?? null;
-    const merchantRequestId = mpesaResponse?.MerchantRequestID ?? mpesaResponse?.merchantRequestID ?? null;
+    const checkoutRequestId =
+      findPayloadValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]);
+    const merchantRequestId =
+      mpesaResponse?.MerchantRequestID ??
+      mpesaResponse?.merchantRequestID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]) ??
+      findReferenceValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]);
 
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
@@ -329,8 +335,14 @@ router.post("/api/subscribe", async (req, res) => {
       user.id,
     );
 
-    const checkoutRequestId = mpesaResponse?.CheckoutRequestID ?? mpesaResponse?.checkoutRequestID ?? null;
-    const merchantRequestId = mpesaResponse?.MerchantRequestID ?? mpesaResponse?.merchantRequestID ?? null;
+    const checkoutRequestId =
+      findPayloadValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]);
+    const merchantRequestId =
+      mpesaResponse?.MerchantRequestID ??
+      mpesaResponse?.merchantRequestID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]) ??
+      findReferenceValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]);
 
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
@@ -431,7 +443,7 @@ router.get("/api/subscribe/status", async (req, res) => {
 });
 
 router.post("/api/mpesa/callback", async (req, res) => {
-  console.log("[M-Pesa Callback] Request received");
+  console.log("Raw Ratiba Callback:", JSON.stringify(req.body, null, 2));
 
   try {
     const payload = req.body;
@@ -444,10 +456,9 @@ router.post("/api/mpesa/callback", async (req, res) => {
       });
     }
 
-    const checkoutRequestId = findPayloadValue(payload, [
-      "CheckoutRequestID",
-      "CheckoutRequestId",
-    ]);
+    const checkoutRequestId =
+      findPayloadValue(payload, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findReferenceValue(payload, ["CheckoutRequestID", "CheckoutRequestId"]);
     const resultCodeValue = findPayloadValue(payload, [
       "ResultCode",
       "ResponseCode",
@@ -465,10 +476,9 @@ router.post("/api/mpesa/callback", async (req, res) => {
     const callbackPhone =
       findPayloadValue(payload, ["PhoneNumber", "MSISDN", "PartyA", "PartyAPhoneNumber"]) ||
       findReferenceValue(payload, ["PhoneNumber", "MSISDN", "PartyA"]);
-    const merchantRequestId = findPayloadValue(payload, [
-      "MerchantRequestID",
-      "MerchantRequestId",
-    ]);
+    const merchantRequestId =
+      findPayloadValue(payload, ["MerchantRequestID", "MerchantRequestId"]) ??
+      findReferenceValue(payload, ["MerchantRequestID", "MerchantRequestId"]);
 
     console.log(
       `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}`,
