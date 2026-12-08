@@ -501,10 +501,18 @@ router.post("/api/mpesa/callback", async (req, res) => {
 
     if (accountReference) {
       query = query.eq("user_id", String(accountReference));
+    } else if (checkoutRequestId) {
+      query = query.eq("checkout_request_id", String(checkoutRequestId));
     } else if (callbackPhone) {
       const normalizedPhone = normalizePhoneNumber(callbackPhone);
       if (normalizedPhone) {
         query = query.eq("phone_number", normalizedPhone);
+      } else if (String(callbackPhone).startsWith("********")) {
+        console.log("M-Pesa callback returned a masked phone; no full phone match will be attempted");
+        return res.status(200).json({
+          ResultCode: 0,
+          ResultDesc: "Success",
+        });
       } else {
         console.error("M-Pesa callback contains an invalid phone number");
         return res.status(200).json({
