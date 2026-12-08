@@ -91,9 +91,8 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       TransactionType: "Standing Order Customer Pay Bill",
       ReceiverPartyName: String(shortcode),
       PartyA: formattedPhone,
-      SourceAccount: formattedPhone,
       Amount: numericAmount,
-      Frequency: "2",
+      Frequency: "3",
       AccountReference: String(userId),
       TransactionDesc: "PS Jobs Ratiba",
       CallBackURL: callbackUrl,
@@ -107,7 +106,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       environment: process.env.MPESA_ENV || "sandbox",
       phoneSuffix: formattedPhone.slice(-4),
       amount: numericAmount,
-      frequency: 2,
+      frequency: 3,
       callbackHost: new URL(callbackUrl).host,
     });
     console.log("Sending request to Safaricom...", payload);

@@ -465,6 +465,10 @@ router.post("/api/mpesa/callback", async (req, res) => {
     const callbackPhone =
       findPayloadValue(payload, ["PhoneNumber", "MSISDN", "PartyA", "PartyAPhoneNumber"]) ||
       findReferenceValue(payload, ["PhoneNumber", "MSISDN", "PartyA"]);
+    const merchantRequestId = findPayloadValue(payload, [
+      "MerchantRequestID",
+      "MerchantRequestId",
+    ]);
 
     console.log(
       `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}`,
@@ -501,6 +505,8 @@ router.post("/api/mpesa/callback", async (req, res) => {
 
     if (accountReference) {
       query = query.eq("user_id", String(accountReference));
+    } else if (merchantRequestId) {
+      query = query.eq("merchant_request_id", String(merchantRequestId));
     } else if (checkoutRequestId) {
       query = query.eq("checkout_request_id", String(checkoutRequestId));
     } else if (callbackPhone) {
