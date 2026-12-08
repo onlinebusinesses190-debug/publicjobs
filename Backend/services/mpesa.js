@@ -75,7 +75,10 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
   try {
     const accessToken = await getMpesaToken();
     const shortcode = requireEnvironment("MPESA_SHORTCODE");
+    const passkey = requireEnvironment("MPESA_PASSKEY");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
+    const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, "").slice(0, 14);
+    const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString("base64");
 
     const today = new Date();
     const endDate = new Date(today);
@@ -97,6 +100,8 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       AccountReference: String(userId),
       TransactionDesc: "PS Jobs Ratiba",
       CallBackURL: callbackUrl,
+      Password: password,
+      Timestamp: timestamp,
     };
 
     const baseUrl = isProduction()
