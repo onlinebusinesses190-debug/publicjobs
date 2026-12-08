@@ -182,10 +182,12 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]);
     const merchantRequestId =
       mpesaResponse?.MerchantRequestID ??
-      mpesaResponse?.merchantRequestID ??
+      mpesaResponse?.MerchantRequestId ??
       mpesaResponse?.requestRefID ??
       mpesaResponse?.responseRefID ??
-      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID"]);
+      mpesaResponse?.ResponseHeader?.responseRefID ??
+      mpesaResponse?.ResponseHeader?.ResponseRefID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
@@ -347,10 +349,12 @@ router.post("/api/subscribe", async (req, res) => {
       findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]);
     const merchantRequestId =
       mpesaResponse?.MerchantRequestID ??
-      mpesaResponse?.merchantRequestID ??
+      mpesaResponse?.MerchantRequestId ??
       mpesaResponse?.requestRefID ??
       mpesaResponse?.responseRefID ??
-      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID"]);
+      mpesaResponse?.ResponseHeader?.responseRefID ??
+      mpesaResponse?.ResponseHeader?.ResponseRefID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
@@ -491,8 +495,8 @@ router.post("/api/mpesa/callback", async (req, res) => {
       findPayloadValue(payload, ["PhoneNumber", "MSISDN", "PartyA", "PartyAPhoneNumber"]) ||
       findReferenceValue(payload, ["PhoneNumber", "MSISDN", "PartyA"]);
     const merchantRequestId =
-      findPayloadValue(payload, ["MerchantRequestID", "MerchantRequestId"]) ??
-      findReferenceValue(payload, ["MerchantRequestID", "MerchantRequestId"]);
+      findPayloadValue(payload, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]) ??
+      findReferenceValue(payload, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
     console.log(
       `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}`,
