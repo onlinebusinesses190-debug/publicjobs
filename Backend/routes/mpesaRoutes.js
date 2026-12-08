@@ -514,7 +514,36 @@ router.post("/api/mpesa/callback", async (req, res) => {
       if (normalizedPhone) {
         query = query.eq("phone_number", normalizedPhone);
       } else if (String(callbackPhone).startsWith("********")) {
-        console.log("M-Pesa callback returned a masked phone; no full phone match will be attempted");
+        const suffix = String(callbackPhone).replace(/\D/g, "").slice(-4);
+        if (suffix.length === 4) {
+          const { data: pendingRows, error: pendingError } = await supabase
+            .from("subscriptions")
+            .select("user_id, phone_number")
+            .eq("status", "pending");
+
+          if (!pendingError) {
+            const matches = (pendingRows || []).filter((row) =>
+              String(row.phone_number).endsWith(suffix),
+            );
+
+            if (matches.length === 1) {
+              const { error: maskedUpdateError } = await supabase
+                .from("subscriptions")
+                .update({ status })
+                .eq("user_id", matches[0].user_id)
+                .eq("status", "pending");
+
+              if (maskedUpdateError) {
+                console.error("Could not update subscription from masked callback:", maskedUpdateError);
+              } else {
+                console.log(`Subscription status updated to ${status} using masked-phone suffix for user ${matches[0].user_id}`);
+              }
+            } else {
+              console.log(`Masked callback did not match exactly one pending subscription; matches=${matches.length}`);
+            }
+          }
+        }
+
         return res.status(200).json({
           ResultCode: 0,
           ResultDesc: "Success",
