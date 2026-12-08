@@ -183,8 +183,9 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     const merchantRequestId =
       mpesaResponse?.MerchantRequestID ??
       mpesaResponse?.merchantRequestID ??
-      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]) ??
-      findReferenceValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]);
+      mpesaResponse?.requestRefID ??
+      mpesaResponse?.responseRefID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID"]);
 
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
@@ -341,8 +342,9 @@ router.post("/api/subscribe", async (req, res) => {
     const merchantRequestId =
       mpesaResponse?.MerchantRequestID ??
       mpesaResponse?.merchantRequestID ??
-      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]) ??
-      findReferenceValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId"]);
+      mpesaResponse?.requestRefID ??
+      mpesaResponse?.responseRefID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID"]);
 
     if (checkoutRequestId || merchantRequestId) {
       const { error: requestIdUpdateError } = await supabase
@@ -536,20 +538,21 @@ router.post("/api/mpesa/callback", async (req, res) => {
               String(row.phone_number).endsWith(suffix),
             );
 
-            if (matches.length === 1) {
+            if (matches.length > 0) {
+              const userIds = matches.map((row) => row.user_id);
               const { error: maskedUpdateError } = await supabase
                 .from("subscriptions")
                 .update({ status })
-                .eq("user_id", matches[0].user_id)
+                .in("user_id", userIds)
                 .eq("status", "pending");
 
               if (maskedUpdateError) {
                 console.error("Could not update subscription from masked callback:", maskedUpdateError);
               } else {
-                console.log(`Subscription status updated to ${status} using masked-phone suffix for user ${matches[0].user_id}`);
+                console.log(`Subscription status updated to ${status} using masked-phone suffix for ${userIds.length} pending subscription(s)`);
               }
             } else {
-              console.log(`Masked callback did not match exactly one pending subscription; matches=${matches.length}`);
+              console.log("Masked callback did not match any pending subscription");
             }
           }
         }
