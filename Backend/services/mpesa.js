@@ -151,23 +151,6 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       dataKeys: response.data ? Object.keys(response.data) : null,
       fullResponse: JSON.stringify(response.data).slice(0, 2000),
     });
-
-    const response = await axios.post(
-      `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
-      payload,
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        timeout: 20000,
-      },
-    );
-
-    console.log("[Ratiba] Safaricom response received", {
-      status: response.status,
-      dataKeys: response.data ? Object.keys(response.data) : null,
-    });
     console.log(`M-Pesa standing order initiated for user ${userId}`);
     return response.data;
   } catch (error) {
