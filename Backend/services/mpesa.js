@@ -84,8 +84,9 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     const endDate = new Date(today);
     endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
 
-    // StartTime: current UTC time + 2 minutes, formatted as HHMM
-    const startTime = new Date(Date.now() + 2 * 60 * 1000);
+    // StartTime: current UTC time + 10 minutes, formatted as HHMM
+    // Safaricom requires standing order start time to be at least 10 minutes in the future
+    const startTime = new Date(Date.now() + 10 * 60 * 1000);
     const startTimeStr = `${String(startTime.getUTCHours()).padStart(2, "0")}${String(startTime.getUTCMinutes()).padStart(2, "0")}`;
 
     // Unique standing order name and account reference
@@ -103,7 +104,7 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       StartTime: startTimeStr,
       EndDate: formatDate(endDate),
       BusinessShortCode: String(shortcode),
-      TransactionType: "Standing Order Pay Merchant External Third Party",
+      TransactionType: "Standing Order Customer Pay Bill",
       ReceiverPartyName: String(shortcode),
       ReceiverPartyIdentifierType: 2,
       PartyA: partyNumber,
