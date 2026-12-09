@@ -99,6 +99,9 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     // PartyA must be a string per Safaricom API spec
     const partyNumber = formattedPhone;
 
+    // Frequency as string per Safaricom API spec
+    const frequency = "2";
+
     const payload = {
       StandingOrderName: standingOrderName,
       StartDate: formatDate(today),
@@ -107,12 +110,10 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       BusinessShortCode: String(shortcode),
       TransactionType: "Standing Order Customer Pay Bill",
       ReceiverPartyName: String(shortcode),
-      // This integration uses a Paybill (shortcode) authorized for Ratiba by Safaricom.
-      // ReceiverPartyIdentifierType: 2 = Shortcode/Paybill (correct for Ratiba standing order)
       ReceiverPartyIdentifierType: 2,
       PartyA: partyNumber,
       Amount: numericAmount,
-      Frequency: 2,
+      Frequency: frequency,
       AccountReference: accountReference,
       TransactionDesc: transactionDesc,
       CallBackURL: callbackUrl,
@@ -130,6 +131,25 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       amount: numericAmount,
       startTime: startTimeStr,
       callbackHost: new URL(callbackUrl).host,
+    });
+    console.log("[Ratiba] Full request payload:", JSON.stringify(payload));
+
+    const response = await axios.post(
+      `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
+      payload,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 20000,
+      },
+    );
+
+    console.log("[Ratiba] Safaricom response received", {
+      status: response.status,
+      dataKeys: response.data ? Object.keys(response.data) : null,
+      fullResponse: JSON.stringify(response.data).slice(0, 2000),
     });
 
     const response = await axios.post(
