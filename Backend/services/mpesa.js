@@ -106,7 +106,10 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       BusinessShortCode: String(shortcode),
       TransactionType: "Standing Order Customer Pay Bill",
       ReceiverPartyName: String(shortcode),
-      ReceiverPartyIdentifierType: 2,
+      // ReceiverPartyIdentifierType: 2 = Shortcode/Paybill, 11 = Till Number
+      // This integration uses a Till. Safaricom Standing Order API may require a Paybill;
+      // if standing order is rejected on a Till, use STK Push instead.
+      ReceiverPartyIdentifierType: 11,
       PartyA: partyNumber,
       Amount: numericAmount,
       Frequency: 2,
