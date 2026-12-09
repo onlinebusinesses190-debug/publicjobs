@@ -93,10 +93,11 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
     const uniqueSuffix = Date.now().toString().slice(-6);
     const cleanUserId = String(userId).replace(/-/g, "");
     const standingOrderName = `PSJobs-${cleanUserId.slice(-8)}-${uniqueSuffix}`;
-    // Full userId (no dashes) as account reference for reliable callback matching
-    const accountReference = cleanUserId;
+    // AccountReference: Safaricom limits to 12 characters max; use first 12 chars of clean userId
+    const accountReference = cleanUserId.slice(0, 12);
     const transactionDesc = "PSJobs Subscription".slice(0, 13);
-    const partyNumber = Number(formattedPhone);
+    // PartyA must be a string per Safaricom API spec
+    const partyNumber = formattedPhone;
 
     const payload = {
       StandingOrderName: standingOrderName,
