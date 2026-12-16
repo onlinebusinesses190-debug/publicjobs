@@ -213,19 +213,34 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    if (existingSubs?.status === "pending") {
+    if (existingSubs?.status === "pending" || existingSubs?.status === "failed" || existingSubs?.status === "cancelled") {
       const { error: updateError } = await supabase
         .from("subscriptions")
-        .update({ phone_number: normalizedPhone, status: "pending" })
+        .update({
+          phone_number: normalizedPhone,
+          status: "pending",
+          checkout_request_id: null,
+          merchant_request_id: null,
+          safaricom_response: null,
+        })
         .eq("user_id", user.id)
-        .eq("status", "pending");
+        .in("status", ["pending", "failed", "cancelled"]);
 
       if (updateError) {
-        logRequestError("subscription.pending_update.failed", requestContext, updateError, {
+        logRequestError("subscription.retry_reset.failed", requestContext, updateError, {
           userId: user.id,
+          previousStatus: existingSubs.status,
           dbError: sanitizeForLog(updateError),
         });
+        return res.status(500).json({
+          success: false,
+          message: "Could not reset subscription for retry",
+        });
       }
+      logRequest("subscription.retry_reset.completed", requestContext, {
+        userId: user.id,
+        previousStatus: existingSubs.status,
+      });
     } else {
       const { error: insertError } = await supabase.from("subscriptions").insert({
         user_id: user.id,
@@ -321,6 +336,8 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "STK push sent to your phone",
+      merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
+      checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
       data: mpesaResponse,
     });
   } catch (error) {
@@ -430,19 +447,34 @@ router.post("/api/subscribe", async (req, res) => {
       });
     }
 
-    if (existingSubs?.status === "pending") {
+    if (existingSubs?.status === "pending" || existingSubs?.status === "failed" || existingSubs?.status === "cancelled") {
       const { error: updateError } = await supabase
         .from("subscriptions")
-        .update({ phone_number: normalizedPhone, status: "pending" })
+        .update({
+          phone_number: normalizedPhone,
+          status: "pending",
+          checkout_request_id: null,
+          merchant_request_id: null,
+          safaricom_response: null,
+        })
         .eq("user_id", user.id)
-        .eq("status", "pending");
+        .in("status", ["pending", "failed", "cancelled"]);
 
       if (updateError) {
-        logRequestError("subscription.pending_update.failed", requestContext, updateError, {
+        logRequestError("subscription.retry_reset.failed", requestContext, updateError, {
           userId: user.id,
+          previousStatus: existingSubs.status,
           dbError: sanitizeForLog(updateError),
         });
+        return res.status(500).json({
+          success: false,
+          message: "Could not reset subscription for retry",
+        });
       }
+      logRequest("subscription.retry_reset.completed", requestContext, {
+        userId: user.id,
+        previousStatus: existingSubs.status,
+      });
     } else {
       const { error: insertError } = await supabase.from("subscriptions").insert({
         user_id: user.id,
@@ -536,6 +568,240 @@ router.post("/api/subscribe", async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "STK push sent to your phone",
+      merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
+      checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
+      data: mpesaResponse,
+    });
+  } catch (error) {
+    logRequestError("subscription.request.failed", requestContext, error);
+
+    if (supabase && req.headers.authorization) {
+      try {
+        const accessToken = req.headers.authorization.slice(7);
+        const { data: { user } } = await supabase.auth.getUser(accessToken);
+        if (user) {
+          await supabase
+            .from("subscriptions")
+            .update({
+              status: "failed",
+              safaricom_response: JSON.stringify({ responseDescription: error.message }),
+            })
+            .eq("user_id", user.id)
+            .eq("status", "pending");
+        }
+      } catch (innerError) {
+        logRequestError("subscription.failure_status_update.failed", requestContext, innerError);
+      }
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Could not initiate M-Pesa subscription",
+    });
+  }
+});
+
+router.post("/api/subscribe", async (req, res) => {
+  const requestContext = createRequestContext(req, "subscribe");
+  logRequest("request.started", requestContext, {
+    hasAuthorization: Boolean(req.headers.authorization),
+    hasPhone: Boolean(req.body?.phone),
+  });
+
+  let supabase;
+
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Missing or invalid authorization header",
+      });
+    }
+
+    const accessToken = authHeader.slice(7);
+    supabase = getSupabaseClient();
+
+    const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    logRequest("auth.completed", requestContext, {
+      authenticated: Boolean(user),
+      authError: authError?.message,
+      userId: user?.id,
+    });
+    if (authError || !user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired session",
+      });
+    }
+
+    const { phone } = req.body || {};
+    if (!phone) {
+      return res.status(400).json({
+        success: false,
+        message: "phone is required",
+      });
+    }
+
+    const normalizedPhone = normalizePhoneNumber(phone);
+    logRequest("phone.validated", requestContext, { valid: Boolean(normalizedPhone) });
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid Kenyan phone number",
+      });
+    }
+
+    // Check existing subscription, but never block a pending row from starting a new Ratiba request.
+    const { data: existingSubs, error: existingSubsError } = await supabase
+      .from("subscriptions")
+      .select("status, phone_number, created_at")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    logRequest("subscription.lookup.completed", requestContext, {
+      found: Boolean(existingSubs),
+      status: existingSubs?.status ?? "none",
+      dbError: existingSubsError ? sanitizeForLog(existingSubsError) : null,
+    });
+    if (existingSubsError) {
+      return res.status(500).json({ success: false, message: "Could not check subscription status" });
+    }
+
+    if (existingSubs?.status === "active") {
+      return res.status(200).json({
+        success: true,
+        message: "Phone already verified.",
+        phone_number: existingSubs.phone_number,
+        alreadyVerified: true,
+      });
+    }
+
+    if (existingSubs?.status === "pending" || existingSubs?.status === "failed" || existingSubs?.status === "cancelled") {
+      const { error: updateError } = await supabase
+        .from("subscriptions")
+        .update({
+          phone_number: normalizedPhone,
+          status: "pending",
+          checkout_request_id: null,
+          merchant_request_id: null,
+          safaricom_response: null,
+        })
+        .eq("user_id", user.id)
+        .in("status", ["pending", "failed", "cancelled"]);
+
+      if (updateError) {
+        logRequestError("subscription.retry_reset.failed", requestContext, updateError, {
+          userId: user.id,
+          previousStatus: existingSubs.status,
+          dbError: sanitizeForLog(updateError),
+        });
+        return res.status(500).json({
+          success: false,
+          message: "Could not reset subscription for retry",
+        });
+      }
+      logRequest("subscription.retry_reset.completed", requestContext, {
+        userId: user.id,
+        previousStatus: existingSubs.status,
+      });
+    } else {
+      const { error: insertError } = await supabase.from("subscriptions").insert({
+        user_id: user.id,
+        phone_number: normalizedPhone,
+        status: "pending",
+      });
+
+      if (insertError) {
+        logRequestError("subscription.insert.failed", requestContext, insertError, {
+          userId: user.id,
+          dbError: sanitizeForLog(insertError),
+        });
+        return res.status(500).json({
+          success: false,
+          message: "Could not create subscription record",
+        });
+      }
+    }
+
+    const mpesaResponse = await initiateStandingOrder(
+      normalizedPhone,
+      20,
+      user.id,
+      requestContext,
+    );
+
+    const checkoutRequestId =
+      findPayloadValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findReferenceValue(mpesaResponse, ["CheckoutRequestID", "CheckoutRequestId"]) ??
+      findPayloadValue(mpesaResponse, ["RequestID", "RequestId", "requestID", "requestId"]) ??
+      mpesaResponse?.RequestID ?? mpesaResponse?.RequestId;
+    const merchantRequestId =
+      mpesaResponse?.MerchantRequestID ??
+      mpesaResponse?.MerchantRequestId ??
+      mpesaResponse?.requestRefID ??
+      mpesaResponse?.responseRefID ??
+      mpesaResponse?.ResponseHeader?.responseRefID ??
+      mpesaResponse?.ResponseHeader?.ResponseRefID ??
+      findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
+
+    const safaricomResponseJson = JSON.stringify(mpesaResponse);
+
+    if (checkoutRequestId || merchantRequestId) {
+      const { error: requestIdUpdateError } = await supabase
+        .from("subscriptions")
+        .update({
+          ...(checkoutRequestId ? { checkout_request_id: String(checkoutRequestId) } : {}),
+          ...(merchantRequestId ? { merchant_request_id: String(merchantRequestId) } : {}),
+          safaricom_response: safaricomResponseJson,
+        })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
+
+      if (requestIdUpdateError) {
+        logRequestError("subscription.provider_ids_persist.failed", requestContext, requestIdUpdateError, {
+          userId: user.id,
+          dbError: sanitizeForLog(requestIdUpdateError),
+        });
+        throw new Error("Could not store Safaricom verification request IDs");
+      }
+      logRequest("subscription.provider_ids_persisted", requestContext, {
+        userId: user.id,
+        checkoutRequestId,
+        merchantRequestId,
+      });
+    } else {
+      const { error: responseStoreError } = await supabase
+        .from("subscriptions")
+        .update({ safaricom_response: safaricomResponseJson })
+        .eq("user_id", user.id)
+        .eq("status", "pending");
+      if (responseStoreError) {
+        logRequestError("subscription.provider_response_persist.failed", requestContext, responseStoreError, {
+          userId: user.id,
+          dbError: sanitizeForLog(responseStoreError),
+        });
+      }
+      logRequest("subscription.provider_ids_missing", requestContext, {
+        userId: user.id,
+        responseKeys: mpesaResponse ? Object.keys(mpesaResponse) : [],
+        responseHeader: sanitizeForLog(mpesaResponse?.ResponseHeader),
+      });
+    }
+
+    logRequest("subscription.request.accepted", requestContext, {
+      userId: user.id,
+      checkoutRequestId,
+      merchantRequestId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "STK push sent to your phone",
+      merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
+      checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
       data: mpesaResponse,
     });
   } catch (error) {
@@ -594,7 +860,7 @@ router.get("/api/subscribe/status", async (req, res) => {
 
     const { data: subscriptions, error } = await supabase
       .from("subscriptions")
-      .select("status, phone_number, created_at, safaricom_response")
+      .select("status, phone_number, created_at, merchant_request_id, checkout_request_id, safaricom_response")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(1);
@@ -622,6 +888,9 @@ router.get("/api/subscribe/status", async (req, res) => {
       success: true,
       status: latest?.status ?? "none",
       phone_number: latest?.phone_number ?? null,
+      merchantRequestId: latest?.merchant_request_id ?? null,
+      checkoutRequestId: latest?.checkout_request_id ?? null,
+      attemptCreatedAt: latest?.created_at ?? null,
       failureMessage,
     });
   } catch (error) {

@@ -16,6 +16,8 @@ type SubscriptionStatusResponse = {
   status: string;
   failureMessage?: string | null;
   message?: string;
+  merchantRequestId?: string | null;
+  checkoutRequestId?: string | null;
 };
 
 async function getSubscriptionStatus(): Promise<SubscriptionStatusResponse> {
@@ -41,7 +43,9 @@ function VerifyPhonePage() {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [userId, setUserId] = useState<string | null>(null);
+  const [merchantRequestId, setMerchantRequestId] = useState<string | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const activeMerchantRequestIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const check = async () => {
@@ -125,10 +129,12 @@ function VerifyPhonePage() {
           return;
         }
 
+        activeMerchantRequestIdRef.current = data.merchantRequestId ?? null;
+        setMerchantRequestId(data.merchantRequestId ?? null);
         setStep("polling");
         startPolling();
-      } catch (error: any) {
-        setErrorMessage(error.message || "Could not initiate M-PESA verification");
+      } catch (err: any) {
+        setErrorMessage(err.message || "Could not initiate M-PESA verification");
         setStep("error");
       }
     };
@@ -229,6 +235,12 @@ function VerifyPhonePage() {
           toast.success("M-PESA payment confirmed. Redirecting to your dashboard.");
           navigate({ to: "/dashboard", replace: true });
         } else if (subscription?.status === "failed" || subscription?.status === "cancelled") {
+          const activeId = activeMerchantRequestIdRef.current;
+          const statusId = subscription.merchantRequestId ?? null;
+          if (activeId && statusId && activeId !== statusId) {
+            // Ignore stale failures left by a previous retry attempt.
+            return;
+          }
           stopPolling();
           setErrorMessage(subscription.failureMessage || "Safaricom could not complete this payment. You can try again.");
           setStep("error");
