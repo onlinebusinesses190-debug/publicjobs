@@ -70,13 +70,8 @@ function VerifyPhonePage() {
       }
 
       if (subs?.status === "failed" || subs?.status === "cancelled") {
-        try {
-          const status = await getSubscriptionStatus();
-          setErrorMessage(status.failureMessage || "Safaricom could not complete this payment. You can try again.");
-        } catch {
-          setErrorMessage("Safaricom could not complete this payment. You can try again.");
-        }
-        setStep("error");
+        setErrorMessage("");
+        setStep("phone");
         return;
       }
 
