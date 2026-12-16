@@ -1,6 +1,12 @@
 import express from "express";
 import { createClient } from "@supabase/supabase-js";
 import { getMpesaToken, initiateStandingOrder } from "../services/mpesa.js";
+import {
+  createRequestContext,
+  logRequest,
+  logRequestError,
+  sanitizeForLog,
+} from "../lib/mpesa-logging.js";
 
 const router = express.Router();
 
@@ -46,6 +52,44 @@ function findPayloadValue(payload, keyNames) {
   return undefined;
 }
 
+function getPublicPaymentFailureMessage(rawResponse, status) {
+  if (status === "cancelled") {
+    return "You cancelled the M-PESA request. Tap Try again when you’re ready to approve a new prompt.";
+  }
+
+  let response = rawResponse;
+  if (typeof response === "string") {
+    try {
+      response = JSON.parse(response);
+    } catch {
+      response = null;
+    }
+  }
+
+  const resultCode = findPayloadValue(response, ["ResultCode", "ResponseCode", "responseCode"]);
+  const description = String(
+    findPayloadValue(response, ["ResultDesc", "ResponseDescription", "responseDescription", "ResponseDesc"]) || "",
+  ).toLowerCase();
+
+  if (Number(resultCode) === 1032 || /cancel(?:led|ed)?|user rejected/i.test(description)) {
+    return "The M-PESA request was cancelled. Tap Try again to send a new prompt.";
+  }
+  if (/insufficient|low balance|not enough funds/.test(description)) {
+    return "Your M-PESA balance may be too low. Top up your M-PESA account, then try again.";
+  }
+  if (/invalid.{0,20}(phone|msisdn|number)|(phone|msisdn|number).{0,20}invalid/.test(description)) {
+    return "Check that the Safaricom phone number is correct, then try again.";
+  }
+  if (/incorrect pin|wrong pin|invalid pin/.test(description)) {
+    return "The M-PESA PIN was not accepted. Try again and enter the correct PIN on your phone.";
+  }
+  if (/timed? ?out|expired/.test(description)) {
+    return "The M-PESA prompt expired. Keep your phone nearby and approve the next prompt promptly.";
+  }
+
+  return "Safaricom could not complete this payment. You can try again; if it keeps happening, contact support.";
+}
+
 function normalizePhoneNumber(phoneNumber) {
   const digits = String(phoneNumber).replace(/\D/g, "");
   if (digits.startsWith("254") && digits.length === 12) return digits;
@@ -79,6 +123,11 @@ function findReferenceValue(payload, referenceNames) {
 }
 
 router.post("/api/mpesa/subscribe", async (req, res) => {
+  const requestContext = createRequestContext(req, "mpesa.subscribe");
+  logRequest("request.started", requestContext, {
+    hasAuthorization: Boolean(req.headers.authorization),
+    hasPhone: Boolean(req.body?.phoneNumber),
+  });
   let supabase;
 
   try {
@@ -93,7 +142,11 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     supabase = getSupabaseClient();
     const accessToken = authHeader.slice(7);
     const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
-    console.log("[Subscribe] Supabase auth completed", { authenticated: Boolean(user), authError: authError?.message });
+    logRequest("auth.completed", requestContext, {
+      authenticated: Boolean(user),
+      authError: authError?.message,
+      userId: user?.id,
+    });
     if (authError || !user) {
       return res.status(401).json({
         success: false,
@@ -112,7 +165,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     }
 
     const normalizedPhone = normalizePhoneNumber(phoneNumber);
-    console.log("[Subscribe] Phone normalized", { valid: Boolean(normalizedPhone) });
+    logRequest("phone.validated", requestContext, { valid: Boolean(normalizedPhone) });
     if (!normalizedPhone) {
       return res.status(400).json({
         success: false,
@@ -128,13 +181,22 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    const { data: existingSubs } = await supabase
+    const { data: existingSubs, error: existingSubsError } = await supabase
       .from("subscriptions")
       .select("status, phone_number, created_at")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    logRequest("subscription.lookup.completed", requestContext, {
+      found: Boolean(existingSubs),
+      status: existingSubs?.status ?? "none",
+      dbError: existingSubsError ? sanitizeForLog(existingSubsError) : null,
+    });
+    if (existingSubsError) {
+      return res.status(500).json({ success: false, message: "Could not check subscription status" });
+    }
 
     if (existingSubs?.status === "active") {
       return res.status(200).json({
@@ -153,7 +215,10 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
         .eq("status", "pending");
 
       if (updateError) {
-        console.error("Could not update pending subscription:", updateError);
+        logRequestError("subscription.pending_update.failed", requestContext, updateError, {
+          userId: user.id,
+          dbError: sanitizeForLog(updateError),
+        });
       }
     } else {
       const { error: insertError } = await supabase.from("subscriptions").insert({
@@ -163,7 +228,10 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
 
       if (insertError) {
-        console.error("Could not create subscription:", insertError);
+        logRequestError("subscription.insert.failed", requestContext, insertError, {
+          userId: user.id,
+          dbError: sanitizeForLog(insertError),
+        });
         return res.status(500).json({
           success: false,
           message: "Could not create subscription record",
@@ -175,6 +243,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       normalizedPhone,
       subscriptionAmount,
       user.id,
+      requestContext,
     );
 
     const checkoutRequestId =
@@ -191,7 +260,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       mpesaResponse?.ResponseHeader?.ResponseRefID ??
       findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
-    // Store the full Safaricom response for debugging and audit
+    // Persist the provider response for audit; never write request credentials here.
     const safaricomResponseJson = JSON.stringify(mpesaResponse);
 
     if (checkoutRequestId || merchantRequestId) {
@@ -206,10 +275,13 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
         .eq("status", "pending");
 
       if (requestIdUpdateError) {
-        console.error("Could not store Safaricom request IDs:", requestIdUpdateError);
+        logRequestError("subscription.provider_ids_persist.failed", requestContext, requestIdUpdateError, {
+          userId: user.id,
+          dbError: sanitizeForLog(requestIdUpdateError),
+        });
         throw new Error("Could not store Safaricom verification request IDs");
       }
-      console.log("Safaricom request IDs stored for user", {
+      logRequest("subscription.provider_ids_persisted", requestContext, {
         userId: user.id,
         checkoutRequestId,
         merchantRequestId,
@@ -222,15 +294,23 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
         .eq("user_id", user.id)
         .eq("status", "pending");
       if (responseStoreError) {
-        console.error("Could not store Safaricom response:", responseStoreError);
+        logRequestError("subscription.provider_response_persist.failed", requestContext, responseStoreError, {
+          userId: user.id,
+          dbError: sanitizeForLog(responseStoreError),
+        });
       }
-      console.warn("No Safaricom request IDs found in response for user", {
+      logRequest("subscription.provider_ids_missing", requestContext, {
         userId: user.id,
-        response: safaricomResponseJson.slice(0, 500),
+        responseKeys: mpesaResponse ? Object.keys(mpesaResponse) : [],
+        responseHeader: sanitizeForLog(mpesaResponse?.ResponseHeader),
       });
     }
 
-    console.log(`STK push initiated for user ${user.id}`);
+    logRequest("subscription.request.accepted", requestContext, {
+      userId: user.id,
+      checkoutRequestId,
+      merchantRequestId,
+    });
 
     return res.status(200).json({
       success: true,
@@ -238,7 +318,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       data: mpesaResponse,
     });
   } catch (error) {
-    console.error("Subscription endpoint failed:", error);
+    logRequestError("subscription.request.failed", requestContext, error);
 
     if (supabase && req.headers.authorization) {
       try {
@@ -247,12 +327,15 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
         if (user) {
           await supabase
             .from("subscriptions")
-            .update({ status: "failed" })
+            .update({
+              status: "failed",
+              safaricom_response: JSON.stringify({ responseDescription: error.message }),
+            })
             .eq("user_id", user.id)
             .eq("status", "pending");
         }
       } catch (innerError) {
-        console.error("Could not mark the subscription as failed:", innerError);
+        logRequestError("subscription.failure_status_update.failed", requestContext, innerError);
       }
     }
 
@@ -264,7 +347,8 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
 });
 
 router.post("/api/subscribe", async (req, res) => {
-  console.log("[Subscribe] Request received", {
+  const requestContext = createRequestContext(req, "subscribe");
+  logRequest("request.started", requestContext, {
     hasAuthorization: Boolean(req.headers.authorization),
     hasPhone: Boolean(req.body?.phone),
   });
@@ -284,7 +368,11 @@ router.post("/api/subscribe", async (req, res) => {
     supabase = getSupabaseClient();
 
     const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
-    console.log("[Subscribe] Supabase auth completed", { authenticated: Boolean(user), authError: authError?.message });
+    logRequest("auth.completed", requestContext, {
+      authenticated: Boolean(user),
+      authError: authError?.message,
+      userId: user?.id,
+    });
     if (authError || !user) {
       return res.status(401).json({
         success: false,
@@ -301,7 +389,7 @@ router.post("/api/subscribe", async (req, res) => {
     }
 
     const normalizedPhone = normalizePhoneNumber(phone);
-    console.log("[Subscribe] Phone normalized", { valid: Boolean(normalizedPhone) });
+    logRequest("phone.validated", requestContext, { valid: Boolean(normalizedPhone) });
     if (!normalizedPhone) {
       return res.status(400).json({
         success: false,
@@ -318,10 +406,14 @@ router.post("/api/subscribe", async (req, res) => {
       .limit(1)
       .maybeSingle();
 
-    console.log("[Subscribe] Existing subscription lookup", {
+    logRequest("subscription.lookup.completed", requestContext, {
+      found: Boolean(existingSubs),
       status: existingSubs?.status ?? "none",
-      error: existingSubsError?.message,
+      dbError: existingSubsError ? sanitizeForLog(existingSubsError) : null,
     });
+    if (existingSubsError) {
+      return res.status(500).json({ success: false, message: "Could not check subscription status" });
+    }
 
     if (existingSubs?.status === "active") {
       return res.status(200).json({
@@ -340,7 +432,10 @@ router.post("/api/subscribe", async (req, res) => {
         .eq("status", "pending");
 
       if (updateError) {
-        console.error("Could not update pending subscription:", updateError);
+        logRequestError("subscription.pending_update.failed", requestContext, updateError, {
+          userId: user.id,
+          dbError: sanitizeForLog(updateError),
+        });
       }
     } else {
       const { error: insertError } = await supabase.from("subscriptions").insert({
@@ -350,7 +445,10 @@ router.post("/api/subscribe", async (req, res) => {
       });
 
       if (insertError) {
-        console.error("Could not create subscription:", insertError);
+        logRequestError("subscription.insert.failed", requestContext, insertError, {
+          userId: user.id,
+          dbError: sanitizeForLog(insertError),
+        });
         return res.status(500).json({
           success: false,
           message: "Could not create subscription record",
@@ -362,6 +460,7 @@ router.post("/api/subscribe", async (req, res) => {
       normalizedPhone,
       20,
       user.id,
+      requestContext,
     );
 
     const checkoutRequestId =
@@ -378,7 +477,6 @@ router.post("/api/subscribe", async (req, res) => {
       mpesaResponse?.ResponseHeader?.ResponseRefID ??
       findPayloadValue(mpesaResponse, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]);
 
-    // Store the full Safaricom response for debugging and audit
     const safaricomResponseJson = JSON.stringify(mpesaResponse);
 
     if (checkoutRequestId || merchantRequestId) {
@@ -393,10 +491,13 @@ router.post("/api/subscribe", async (req, res) => {
         .eq("status", "pending");
 
       if (requestIdUpdateError) {
-        console.error("Could not store Safaricom request IDs:", requestIdUpdateError);
+        logRequestError("subscription.provider_ids_persist.failed", requestContext, requestIdUpdateError, {
+          userId: user.id,
+          dbError: sanitizeForLog(requestIdUpdateError),
+        });
         throw new Error("Could not store Safaricom verification request IDs");
       }
-      console.log("Safaricom request IDs stored for user", {
+      logRequest("subscription.provider_ids_persisted", requestContext, {
         userId: user.id,
         checkoutRequestId,
         merchantRequestId,
@@ -408,15 +509,23 @@ router.post("/api/subscribe", async (req, res) => {
         .eq("user_id", user.id)
         .eq("status", "pending");
       if (responseStoreError) {
-        console.error("Could not store Safaricom response:", responseStoreError);
+        logRequestError("subscription.provider_response_persist.failed", requestContext, responseStoreError, {
+          userId: user.id,
+          dbError: sanitizeForLog(responseStoreError),
+        });
       }
-      console.warn("No Safaricom request IDs found in response for user", {
+      logRequest("subscription.provider_ids_missing", requestContext, {
         userId: user.id,
-        response: safaricomResponseJson.slice(0, 500),
+        responseKeys: mpesaResponse ? Object.keys(mpesaResponse) : [],
+        responseHeader: sanitizeForLog(mpesaResponse?.ResponseHeader),
       });
     }
 
-    console.log(`STK push initiated for user ${user.id}`);
+    logRequest("subscription.request.accepted", requestContext, {
+      userId: user.id,
+      checkoutRequestId,
+      merchantRequestId,
+    });
 
     return res.status(200).json({
       success: true,
@@ -424,7 +533,7 @@ router.post("/api/subscribe", async (req, res) => {
       data: mpesaResponse,
     });
   } catch (error) {
-    console.error("Subscribe endpoint failed:", error);
+    logRequestError("subscription.request.failed", requestContext, error);
 
     if (supabase && req.body?.phone) {
       try {
@@ -432,13 +541,16 @@ router.post("/api/subscribe", async (req, res) => {
         if (user) {
           await supabase
             .from("subscriptions")
-            .update({ status: "failed" })
+            .update({
+              status: "failed",
+              safaricom_response: JSON.stringify({ responseDescription: error.message }),
+            })
             .eq("user_id", user.id)
             .eq("phone_number", normalizePhoneNumber(req.body.phone) || "")
             .eq("status", "pending");
         }
       } catch (innerError) {
-        console.error("Could not mark subscription as failed:", innerError);
+        logRequestError("subscription.failure_status_update.failed", requestContext, innerError);
       }
     }
 
@@ -450,6 +562,10 @@ router.post("/api/subscribe", async (req, res) => {
 });
 
 router.get("/api/subscribe/status", async (req, res) => {
+  const requestContext = createRequestContext(req, "subscribe.status");
+  logRequest("request.started", requestContext, {
+    hasAuthorization: Boolean(req.headers.authorization),
+  });
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -472,12 +588,15 @@ router.get("/api/subscribe/status", async (req, res) => {
 
     const { data: subscriptions, error } = await supabase
       .from("subscriptions")
-      .select("status, phone_number, created_at")
+      .select("status, phone_number, created_at, safaricom_response")
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(1);
 
     if (error) {
+      logRequestError("subscription.status_lookup.failed", requestContext, error, {
+        dbError: sanitizeForLog(error),
+      });
       return res.status(500).json({
         success: false,
         message: "Could not check subscription status",
@@ -485,13 +604,22 @@ router.get("/api/subscribe/status", async (req, res) => {
     }
 
     const latest = subscriptions?.[0];
+    const failureMessage = latest && ["failed", "cancelled"].includes(latest.status)
+      ? getPublicPaymentFailureMessage(latest.safaricom_response, latest.status)
+      : null;
+    logRequest("subscription.status_lookup.completed", requestContext, {
+      found: Boolean(latest),
+      status: latest?.status ?? "none",
+      hasFailureMessage: Boolean(failureMessage),
+    });
     return res.status(200).json({
       success: true,
       status: latest?.status ?? "none",
       phone_number: latest?.phone_number ?? null,
+      failureMessage,
     });
   } catch (error) {
-    console.error("Subscribe status endpoint failed:", error);
+    logRequestError("subscription.status_request.failed", requestContext, error);
     return res.status(500).json({
       success: false,
       message: error.message || "Could not check subscription status",
@@ -500,13 +628,16 @@ router.get("/api/subscribe/status", async (req, res) => {
 });
 
 router.post("/api/mpesa/callback", async (req, res) => {
-  console.log("Raw Ratiba Callback:", JSON.stringify(req.body, null, 2));
+  const requestContext = createRequestContext(req, "mpesa.callback");
+  logRequest("callback.received", requestContext, {
+    payload: sanitizeForLog(req.body),
+  });
 
   try {
     const payload = req.body;
 
     if (!payload || typeof payload !== "object") {
-      console.error("M-Pesa callback rejected: invalid payload");
+      logRequestError("callback.invalid_payload", requestContext, new Error("Callback payload must be a JSON object"));
       return res.status(200).json({
         ResultCode: 0,
         ResultDesc: "Success",
@@ -547,12 +678,19 @@ router.post("/api/mpesa/callback", async (req, res) => {
       findReferenceValue(payload, ["MerchantRequestID", "MerchantRequestId", "requestRefID", "responseRefID", "ResponseRefID"]) ??
       payload?.Body?.stkCallback?.MerchantRequestID;
 
-    console.log(
-      `Callback received: CheckoutRequestID=${checkoutRequestId}, ResultCode=${resultCodeValue}, AccountReference=${accountReference}, Phone=${callbackPhone}, MerchantRequestID=${merchantRequestId}`,
-    );
+    logRequest("callback.fields_extracted", requestContext, {
+      hasCheckoutRequestId: Boolean(checkoutRequestId),
+      hasMerchantRequestId: Boolean(merchantRequestId),
+      hasAccountReference: Boolean(accountReference),
+      hasPhone: Boolean(callbackPhone),
+      resultCode: resultCodeValue,
+      resultDescription,
+    });
 
     if (resultCodeValue === undefined) {
-      console.error("M-Pesa callback missing ResultCode:", payload);
+      logRequestError("callback.result_code_missing", requestContext, new Error("Callback did not include a recognized result code"), {
+        payload: sanitizeForLog(payload),
+      });
       return res.status(200).json({
         ResultCode: 0,
         ResultDesc: "Success",
@@ -565,14 +703,31 @@ router.post("/api/mpesa/callback", async (req, res) => {
       resultDescription || (isSuccess ? "Success" : "Failed"),
     );
 
-    console.log(
-      `Callback processed: ${isSuccess ? "Success" : "Failed"} (ResultCode=${resultCode}) - ${resultDescriptionText}`,
-    );
+    logRequest("callback.result_processed", requestContext, {
+      status: isSuccess ? "active" : (resultCode === 1032 || /cancel/i.test(resultDescriptionText) ? "cancelled" : "failed"),
+      resultCode,
+      resultDescription: resultDescriptionText,
+    });
 
     const supabase = getSupabaseClient();
     const status = isSuccess
       ? "active"
       : (resultCode === 1032 || /cancel/i.test(resultDescriptionText) ? "cancelled" : "failed");
+
+    if (!isSuccess) {
+      const publicFailureMessage = getPublicPaymentFailureMessage(payload, status);
+      const needsUserAction = status === "cancelled" || /balance|phone number|PIN|prompt expired/i.test(publicFailureMessage);
+      logRequestError("callback.provider_result.failed", requestContext, new Error(resultDescriptionText), {
+        resultCode,
+        status,
+        failureCategory: needsUserAction ? "user_action_required" : "provider_or_system_error",
+        publicFailureMessage,
+        checkoutRequestId,
+        merchantRequestId,
+        hasAccountReference: Boolean(accountReference),
+        hasPhone: Boolean(callbackPhone),
+      });
+    }
 
     // Store callback raw data and attempt to update subscription
     // Idempotency: only update subscriptions that are still pending
@@ -621,12 +776,18 @@ router.post("/api/mpesa/callback", async (req, res) => {
                 .eq("status", "pending");
 
               if (maskedUpdateError) {
-                console.error("Could not update subscription from masked callback:", maskedUpdateError);
+                logRequestError("callback.masked_phone_update.failed", requestContext, maskedUpdateError, {
+                  dbError: sanitizeForLog(maskedUpdateError),
+                });
               } else {
-                console.log(`Subscription status updated to ${status} using masked-phone suffix for ${matches.length} pending subscription(s)`);
+                logRequest("callback.masked_phone_update.completed", requestContext, {
+                  status,
+                  matchCount: matches.length,
+                  phoneSuffix: suffix,
+                });
               }
             } else {
-              console.log("Masked callback did not match any pending subscription");
+              logRequest("callback.masked_phone_no_match", requestContext, { phoneSuffix: suffix });
             }
           }
 
@@ -636,14 +797,14 @@ router.post("/api/mpesa/callback", async (req, res) => {
           });
         }
       } else {
-        console.error("M-Pesa callback contains an invalid phone number");
+        logRequest("callback.invalid_phone", requestContext);
         return res.status(200).json({
           ResultCode: 0,
           ResultDesc: "Success",
         });
       }
     } else {
-      console.error("M-Pesa callback did not contain any matching identifier");
+      logRequest("callback.identifier_missing", requestContext);
       return res.status(200).json({
         ResultCode: 0,
         ResultDesc: "Success",
@@ -653,16 +814,26 @@ router.post("/api/mpesa/callback", async (req, res) => {
     const { data: updatedRows, error } = await query.select("user_id, phone_number, status, checkout_request_id, merchant_request_id");
 
     if (error) {
-      console.error("Could not update subscription status:", error);
+      logRequestError("callback.subscription_update.failed", requestContext, error, {
+        dbError: sanitizeForLog(error),
+      });
     } else if (updatedRows && updatedRows.length > 0) {
       for (const row of updatedRows) {
-        console.log(
-          `Subscription status updated to ${status} for user ${row.user_id} (phone ${row.phone_number}, checkout_request_id=${row.checkout_request_id}, merchant_request_id=${row.merchant_request_id})`,
-        );
+        logRequest("callback.subscription_update.completed", requestContext, {
+          status: row.status,
+          userId: row.user_id,
+          hasCheckoutRequestId: Boolean(row.checkout_request_id),
+          hasMerchantRequestId: Boolean(row.merchant_request_id),
+          phoneSuffix: String(row.phone_number || "").slice(-4),
+        });
       }
     } else {
-      console.log("No pending subscription matched this callback (already processed or duplicate)");
-      console.debug("Callback identifiers:", { checkoutRequestId, merchantRequestId, accountReference, callbackPhone });
+      logRequest("callback.subscription_update.no_match", requestContext, {
+        hasCheckoutRequestId: Boolean(checkoutRequestId),
+        hasMerchantRequestId: Boolean(merchantRequestId),
+        hasAccountReference: Boolean(accountReference),
+        hasPhone: Boolean(callbackPhone),
+      });
     }
 
     return res.status(200).json({
@@ -670,7 +841,7 @@ router.post("/api/mpesa/callback", async (req, res) => {
       ResultDesc: "Success",
     });
   } catch (error) {
-    console.error("M-Pesa callback processing failed:", error);
+    logRequestError("callback.processing.failed", requestContext, error);
     return res.status(200).json({
       ResultCode: 0,
       ResultDesc: "Success",
@@ -679,15 +850,16 @@ router.post("/api/mpesa/callback", async (req, res) => {
 });
 
 router.get("/api/mpesa/test-auth", async (_req, res) => {
+  const requestContext = createRequestContext(_req, "mpesa.test_auth");
   try {
-    await getMpesaToken();
+    await getMpesaToken(requestContext);
     return res.status(200).json({
       success: true,
       message: "Safaricom OAuth authentication succeeded",
       environment: process.env.MPESA_ENV || "sandbox",
     });
   } catch (error) {
-    console.error("[M-Pesa Test Auth] Failed:", error.message);
+    logRequestError("mpesa.test_auth.failed", requestContext, error);
     return res.status(502).json({
       success: false,
       message: error.message || "Safaricom OAuth authentication failed",
@@ -696,6 +868,7 @@ router.get("/api/mpesa/test-auth", async (_req, res) => {
 });
 
 router.get("/api/test-supabase", async (_req, res) => {
+  const requestContext = createRequestContext(_req, "supabase.test");
   try {
     const supabase = getSupabaseClient();
     const { error } = await supabase
@@ -709,7 +882,7 @@ router.get("/api/test-supabase", async (_req, res) => {
       message: "Supabase REST and service role authentication succeeded",
     });
   } catch (error) {
-    console.error("[Supabase Test] Failed:", error.message);
+    logRequestError("supabase.test.failed", requestContext, error);
     return res.status(502).json({
       success: false,
       message: error.message || "Supabase REST authentication failed",

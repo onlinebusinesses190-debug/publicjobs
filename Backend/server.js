@@ -1,9 +1,32 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import mpesaRoutes from "./routes/mpesaRoutes.js";
+import { logRequest, logRequestError } from "./lib/mpesa-logging.js";
 
 const app = express();
 
 app.disable("x-powered-by");
+
+app.use((req, res, next) => {
+  req.requestId = randomUUID();
+  const startedAt = Date.now();
+  const requestContext = {
+    requestId: req.requestId,
+    operation: "http.request",
+    method: req.method,
+    path: req.path,
+  };
+
+  logRequest("http.request.started", requestContext);
+  res.once("finish", () => {
+    logRequest("http.request.completed", requestContext, {
+      statusCode: res.statusCode,
+      durationMs: Date.now() - startedAt,
+    });
+  });
+  next();
+});
+
 app.use(express.json({ limit: "1mb" }));
 
 app.use((req, res, next) => {
@@ -15,11 +38,6 @@ app.use((req, res, next) => {
     return res.sendStatus(204);
   }
 
-  next();
-});
-
-app.use((req, res, next) => {
-  console.log(`[Backend] ${req.method} ${req.originalUrl}`);
   next();
 });
 
@@ -66,8 +84,13 @@ app.get("/api/config/status", (_req, res) => {
 
 app.use(mpesaRoutes);
 
-app.use((error, _req, res, _next) => {
-  console.error("Unhandled backend error:", error);
+app.use((error, req, res, _next) => {
+  logRequestError("http.unhandled_error", {
+    requestId: req.requestId,
+    operation: "http.request",
+    method: req.method,
+    path: req.path,
+  }, error);
   res.status(500).json({
     success: false,
     message: "An unexpected server error occurred",

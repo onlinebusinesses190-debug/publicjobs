@@ -1,4 +1,11 @@
 import axios from "axios";
+import { randomUUID } from "node:crypto";
+import {
+  formatNairobiDate,
+  logRequest,
+  logRequestError,
+  sanitizeForLog,
+} from "../lib/mpesa-logging.js";
 
 function requireEnvironment(name) {
   const value = process.env[name];
@@ -16,13 +23,6 @@ function isProduction() {
   return environment === "production";
 }
 
-function formatDate(date) {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  return `${year}${month}${day}`;
-}
-
 function normalizePhoneNumber(phoneNumber) {
   const digits = String(phoneNumber).replace(/\D/g, "");
   if (digits.startsWith("254") && digits.length === 12) return digits;
@@ -31,7 +31,7 @@ function normalizePhoneNumber(phoneNumber) {
   throw new Error("Invalid Kenyan phone number");
 }
 
-export async function getMpesaToken() {
+export async function getMpesaToken(context = {}) {
   try {
     const consumerKey = requireEnvironment("MPESA_CONSUMER_KEY");
     const consumerSecret = requireEnvironment("MPESA_CONSUMER_SECRET");
@@ -54,15 +54,20 @@ export async function getMpesaToken() {
       throw new Error("Safaricom OAuth response did not contain an access token");
     }
 
+    logRequest("mpesa.oauth.succeeded", context, {
+      httpStatus: response.status,
+      expiresIn: response.data.expires_in,
+    });
     return response.data.access_token;
   } catch (error) {
-    const safaricomMessage = error.response?.data;
-    console.error("M-Pesa OAuth failed:", safaricomMessage || error.message);
+    logRequestError("mpesa.oauth.failed", context, error, {
+      environment: process.env.MPESA_ENV || "sandbox",
+    });
     throw new Error("Could not authenticate with M-Pesa");
   }
 }
 
-export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
+export async function initiateStandingOrder(phoneNumber, amount = 20, userId, context = {}) {
   if (!userId) throw new Error("userId is required");
 
   const numericAmount = Number(amount);
@@ -73,66 +78,75 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
   const formattedPhone = normalizePhoneNumber(phoneNumber);
 
   try {
-    const accessToken = await getMpesaToken();
+    const accessToken = await getMpesaToken(context);
     const shortcode = requireEnvironment("MPESA_SHORTCODE");
-    const passkey = requireEnvironment("MPESA_PASSKEY");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
-    const timestamp = new Date().toISOString().replace(/[-T:.Z]/g, "").slice(0, 14);
-    const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString("base64");
+    const now = new Date();
 
-    const today = new Date();
-    const endDate = new Date(today);
-    endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
-
-    // StartTime: current UTC time + 10 minutes, formatted as HHMM
-    // Safaricom requires standing order start time to be at least 10 minutes in the future
-    const startTime = new Date(Date.now() + 10 * 60 * 1000);
-    const startTimeStr = `${String(startTime.getUTCHours()).padStart(2, "0")}${String(startTime.getUTCMinutes()).padStart(2, "0")}`;
+    // Ratiba's documented schema accepts dates, not a start-time field; start next Nairobi day.
+    const startAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const startDateParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Africa/Nairobi",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(startAt);
+    const startDate = Object.fromEntries(startDateParts.map(({ type, value }) => [type, value]));
+    const startDateStr = `${startDate.year}${startDate.month}${startDate.day}`;
+    const endDate = new Date(Date.UTC(
+      Number(startDate.year) + 1,
+      Number(startDate.month) - 1,
+      Number(startDate.day),
+    ));
 
     // Unique standing order name and account reference
     const uniqueSuffix = Date.now().toString().slice(-6);
     const cleanUserId = String(userId).replace(/-/g, "");
     const standingOrderName = `PSJobs-${cleanUserId.slice(-8)}-${uniqueSuffix}`;
+    const customStoId = randomUUID();
     // AccountReference: Safaricom limits to 12 characters max; use first 12 chars of clean userId
     const accountReference = cleanUserId.slice(0, 12);
     const transactionDesc = "PSJobs Subscription".slice(0, 13);
     // PartyA must be a string per Safaricom API spec
     const partyNumber = formattedPhone;
 
-    // Frequency as string per Safaricom API spec
+    // Ratiba frequency 2 is daily.
     const frequency = "2";
 
     const payload = {
-      StandingOrderName: standingOrderName,
-      StartDate: formatDate(today),
-      StartTime: startTimeStr,
-      EndDate: formatDate(endDate),
+      StandingOrderNameName: standingOrderName,
+      ReceiverPartyIdentifierType: "2",
+      TransactionType: "Standing Order Pay Bill External Third Party",
       BusinessShortCode: String(shortcode),
-      TransactionType: "Standing Order Customer Pay Bill",
-      ReceiverPartyName: String(shortcode),
-      ReceiverPartyIdentifierType: 2,
       PartyA: partyNumber,
-      Amount: numericAmount,
+      Amount: String(numericAmount),
+      StartDate: startDateStr,
+      EndDate: formatNairobiDate(endDate),
       Frequency: frequency,
+      CustomStoId: customStoId,
       AccountReference: accountReference,
       TransactionDesc: transactionDesc,
       CallBackURL: callbackUrl,
-      Password: password,
-      Timestamp: timestamp,
     };
 
     const baseUrl = isProduction()
       ? "https://api.safaricom.co.ke"
       : "https://sandbox.safaricom.co.ke";
 
-    console.log("[Ratiba] Calling Safaricom standing-order API", {
+    logRequest("ratiba.standing_order.request", context, {
       environment: process.env.MPESA_ENV || "sandbox",
       phoneSuffix: formattedPhone.slice(-4),
       amount: numericAmount,
-      startTime: startTimeStr,
+      startDate: startDateStr,
+      endDate: formatNairobiDate(endDate),
+      timezone: "Africa/Nairobi",
       callbackHost: new URL(callbackUrl).host,
+      standingOrderName,
+      transactionType: payload.TransactionType,
+      frequency,
+      customStoId,
+      accountReferenceSuffix: accountReference.slice(-4),
     });
-    console.log("[Ratiba] Full request payload:", JSON.stringify(payload));
 
     const response = await axios.post(
       `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
@@ -146,20 +160,45 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId) {
       },
     );
 
-    console.log("[Ratiba] Safaricom response received", {
+    const responseHeader = response.data?.ResponseHeader;
+    const responseBody = response.data?.ResponseBody;
+    const providerResponseCode = responseHeader?.responseCode ?? responseBody?.responseCode;
+    const providerResponseDescription = responseHeader?.responseDescription ?? responseBody?.responseDescription;
+    const providerAccepted = ["0", "200"].includes(String(providerResponseCode));
+
+    logRequest("ratiba.standing_order.response_received", context, {
       status: response.status,
-      dataKeys: response.data ? Object.keys(response.data) : null,
-      fullResponse: JSON.stringify(response.data).slice(0, 2000),
+      providerAccepted,
+      providerResponseCode,
+      providerResponseDescription,
+      responseHeader: sanitizeForLog(responseHeader),
+      responseBody: sanitizeForLog(responseBody),
+      responseKeys: response.data ? Object.keys(response.data) : null,
     });
-    console.log(`M-Pesa standing order initiated for user ${userId}`);
+    if (!providerAccepted) {
+      logRequestError("ratiba.standing_order.provider_rejected", context, new Error(providerResponseDescription || "Ratiba rejected the request"), {
+        providerResponseCode,
+        providerResponseDescription,
+        responseHeader: sanitizeForLog(responseHeader),
+        responseBody: sanitizeForLog(responseBody),
+      });
+      throw new Error(providerResponseDescription || `Ratiba rejected the request (code ${providerResponseCode ?? "missing"})`);
+    }
     return response.data;
   } catch (error) {
     const safaricomMessage = error.response?.data;
-    console.error("M-Pesa standing order initiation failed:", safaricomMessage || error.message);
+    logRequestError("ratiba.standing_order.failed", context, error, {
+      environment: process.env.MPESA_ENV || "sandbox",
+      phoneSuffix: normalizePhoneNumber(phoneNumber).slice(-4),
+      amount: Number(amount),
+    });
     throw new Error(
       safaricomMessage?.errorMessage ||
       safaricomMessage?.ResponseDescription ||
+      safaricomMessage?.ResponseHeader?.responseDescription ||
+      safaricomMessage?.ResponseBody?.responseDescription ||
       safaricomMessage?.message ||
+      error.message ||
       "Could not initiate M-Pesa standing order",
     );
   }

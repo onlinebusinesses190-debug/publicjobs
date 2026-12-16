@@ -1,14 +1,34 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, Phone, CheckCircle2, AlertCircle, RotateCcw, X } from "lucide-react";
+import { Loader2, Phone, AlertCircle, RotateCcw, X } from "lucide-react";
 
 const API_URL = import.meta.env['VITE_API_URL'] || "https://publicjobs-jk52.onrender.com";
 
-type Step = "phone" | "polling" | "success" | "error";
+type Step = "phone" | "polling" | "error";
+
+type SubscriptionStatusResponse = {
+  success: boolean;
+  status: string;
+  failureMessage?: string | null;
+  message?: string;
+};
+
+async function getSubscriptionStatus(): Promise<SubscriptionStatusResponse> {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Session expired. Please sign in again.");
+
+  const response = await fetch(`${API_URL}/api/subscribe/status`, {
+    headers: { Authorization: `Bearer ${session.access_token}` },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.message || "Could not check payment status.");
+  return data as SubscriptionStatusResponse;
+}
 
 export const Route = createFileRoute("/verify-phone")({
   component: VerifyPhonePage,
@@ -20,7 +40,6 @@ function VerifyPhonePage() {
   const [phoneNumber, setPhoneNumber] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [isPolling, setIsPolling] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -46,9 +65,19 @@ function VerifyPhonePage() {
         return;
       }
 
+      if (subs?.status === "failed" || subs?.status === "cancelled") {
+        try {
+          const status = await getSubscriptionStatus();
+          setErrorMessage(status.failureMessage || "Safaricom could not complete this payment. You can try again.");
+        } catch {
+          setErrorMessage("Safaricom could not complete this payment. You can try again.");
+        }
+        setStep("error");
+        return;
+      }
+
       if (subs?.status === "pending") {
         setStep("polling");
-        setIsPolling(true);
         startPolling();
         return;
       }
@@ -85,7 +114,6 @@ function VerifyPhonePage() {
 
         if (res.status === 409) {
           setStep("polling");
-          setIsPolling(true);
           startPolling();
           setIsLoading(false);
           return;
@@ -94,7 +122,11 @@ function VerifyPhonePage() {
         if (!res.ok) {
           setErrorMessage(data.message || "Verification failed");
           setStep("error");
+          return;
         }
+
+        setStep("polling");
+        startPolling();
       } catch (error: any) {
         setErrorMessage(error.message || "Could not initiate M-PESA verification");
         setStep("error");
@@ -154,7 +186,6 @@ function VerifyPhonePage() {
 
       if (res.status === 409) {
         setStep("polling");
-        setIsPolling(true);
         startPolling();
         setIsLoading(false);
         return;
@@ -167,7 +198,6 @@ function VerifyPhonePage() {
       }
 
       setStep("polling");
-      setIsPolling(true);
       startPolling();
     } catch (err: any) {
       setErrorMessage(err.message || "Verification failed");
@@ -184,38 +214,37 @@ function VerifyPhonePage() {
 
     pollIntervalRef.current = setInterval(async () => {
       try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) {
           stopPolling();
           setErrorMessage("Session expired. Please sign in again.");
           setStep("error");
           return;
         }
 
-        const { data: subscription } = await supabase
-          .from("subscriptions")
-          .select("status")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
+        const subscription = await getSubscriptionStatus();
 
         if (subscription?.status === "active") {
           stopPolling();
+          toast.success("M-PESA payment confirmed. Redirecting to your dashboard.");
           navigate({ to: "/dashboard", replace: true });
         } else if (subscription?.status === "failed" || subscription?.status === "cancelled") {
           stopPolling();
-          setErrorMessage("Verification failed. Please try again.");
+          setErrorMessage(subscription.failureMessage || "Safaricom could not complete this payment. You can try again.");
           setStep("error");
         }
-      } catch {
+      } catch (error) {
         // Continue polling on transient network or Supabase errors.
+        if (error instanceof Error && error.message === "Session expired. Please sign in again.") {
+          stopPolling();
+          setErrorMessage(error.message);
+          setStep("error");
+        }
       }
     }, 3000);
   };
 
   const stopPolling = () => {
-    setIsPolling(false);
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
       pollIntervalRef.current = null;
@@ -228,11 +257,6 @@ function VerifyPhonePage() {
     setErrorMessage("");
     setPhoneNumber("");
   };
-
-  if (step === "success") {
-    window.location.href = "/dashboard";
-    return null;
-  }
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center px-4">
@@ -272,15 +296,6 @@ function VerifyPhonePage() {
             <Button variant="outline" className="mt-6 w-full" onClick={handleCancel}>
               <X className="mr-2 size-4" /> Cancel
             </Button>
-          </>
-        )}
-        {step === "success" && (
-          <>
-            <CheckCircle2 className="mx-auto size-12 text-success-foreground" />
-            <h2 className="mt-4 text-2xl font-bold">Verification successful</h2>
-            <p className="mt-2 text-muted-foreground">
-              Redirecting to dashboard...
-            </p>
           </>
         )}
         {step === "error" && (
