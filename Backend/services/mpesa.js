@@ -115,8 +115,12 @@ export async function initiateStandingOrder(phoneNumber, amount = 20, userId, co
 
     const payload = {
       StandingOrderNameName: standingOrderName,
+      // "2" = Merchant Till (Till Number); "4" = Business Short Code (PayBill).
       ReceiverPartyIdentifierType: "2",
-      TransactionType: "Standing Order Pay Bill External Third Party",
+      // Must match the shortcode type: Merchant variant for a till,
+      // "Standing Order Pay Bill External Third Party" for a paybill.
+      // Mismatch causes Safaricom to reject the request (callback 4001).
+      TransactionType: "Standing Order Pay Merchant External Third Party",
       BusinessShortCode: String(shortcode),
       PartyA: partyNumber,
       Amount: String(numericAmount),

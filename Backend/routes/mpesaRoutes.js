@@ -87,6 +87,11 @@ function getPublicPaymentFailureMessage(rawResponse, status) {
   if (Number(resultCode) === 1037 || /timed? ?out|expired/.test(description)) {
     return "The M-PESA prompt expired before it was approved. Keep your phone nearby and approve the next prompt promptly.";
   }
+  // 4001 = undocumented provider-side validation rejection. The request may
+  // still be processing on Safaricom's side, so don't tell the user to retry.
+  if (Number(resultCode) === 4001) {
+    return "We're verifying your M-PESA subscription — it may take a few minutes. Please check back shortly.";
+  }
 
   return "Safaricom could not complete this payment. You can try again; if it keeps happening, contact support.";
 }
@@ -731,14 +736,28 @@ router.post("/api/mpesa/callback", async (req, res) => {
         hasAccountReference: Boolean(accountReference),
         hasPhone: Boolean(callbackPhone),
       });
+
+      // 4001 is not a documented Ratiba result code — treat it as a
+      // provider-side anomaly and tag it distinctly so it's greppable.
+      if (resultCode === 4001) {
+        logRequest("callback.provider_anomaly.4001", requestContext, {
+          resultCode,
+          status,
+          merchantRequestId,
+          checkoutRequestId,
+          note: "Undocumented Ratiba response code; verify shortcode type matches ReceiverPartyIdentifierType/TransactionType",
+        });
+      }
     }
 
-    // Store callback raw data and attempt to update subscription
-    // Idempotency: only update subscriptions that are still pending
+    // Store callback raw data and attempt to update subscription.
+    // Idempotency: failure callbacks only update rows still pending.
+    // Success callbacks may also recover rows already marked failed —
+    // a premature failure callback can arrive before the true success.
     let query = supabase
       .from("subscriptions")
       .update({ status, safaricom_response: callbackRaw })
-      .eq("status", "pending");
+      .in("status", isSuccess ? ["pending", "failed"] : ["pending"]);
 
     // Match by merchant_request_id first (most reliable for Ratiba)
     if (merchantRequestId) {
@@ -764,7 +783,7 @@ router.post("/api/mpesa/callback", async (req, res) => {
           const { data: pendingRows, error: pendingError } = await supabase
             .from("subscriptions")
             .select("user_id, phone_number")
-            .eq("status", "pending");
+            .in("status", isSuccess ? ["pending", "failed"] : ["pending"]);
 
           if (!pendingError && pendingRows) {
             const matches = (pendingRows).filter((row) =>
@@ -777,7 +796,7 @@ router.post("/api/mpesa/callback", async (req, res) => {
                 .from("subscriptions")
                 .update({ status, safaricom_response: callbackRaw })
                 .in("user_id", userIds)
-                .eq("status", "pending");
+                .in("status", isSuccess ? ["pending", "failed"] : ["pending"]);
 
               if (maskedUpdateError) {
                 logRequestError("callback.masked_phone_update.failed", requestContext, maskedUpdateError, {
