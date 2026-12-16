@@ -83,8 +83,9 @@ function getPublicPaymentFailureMessage(rawResponse, status) {
   if (/incorrect pin|wrong pin|invalid pin/.test(description)) {
     return "The M-PESA PIN was not accepted. Try again and enter the correct PIN on your phone.";
   }
-  if (/timed? ?out|expired/.test(description)) {
-    return "The M-PESA prompt expired. Keep your phone nearby and approve the next prompt promptly.";
+  // 1037 = transaction expired: the customer didn't approve the prompt in time.
+  if (Number(resultCode) === 1037 || /timed? ?out|expired/.test(description)) {
+    return "The M-PESA prompt expired before it was approved. Keep your phone nearby and approve the next prompt promptly.";
   }
 
   return "Safaricom could not complete this payment. You can try again; if it keeps happening, contact support.";
@@ -716,7 +717,10 @@ router.post("/api/mpesa/callback", async (req, res) => {
 
     if (!isSuccess) {
       const publicFailureMessage = getPublicPaymentFailureMessage(payload, status);
-      const needsUserAction = status === "cancelled" || /balance|phone number|PIN|prompt expired/i.test(publicFailureMessage);
+      const needsUserAction =
+        status === "cancelled" ||
+        resultCode === 1037 ||
+        /balance|phone number|PIN|prompt expired/i.test(publicFailureMessage);
       logRequestError("callback.provider_result.failed", requestContext, new Error(resultDescriptionText), {
         resultCode,
         status,
