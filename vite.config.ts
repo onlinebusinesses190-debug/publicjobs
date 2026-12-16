@@ -25,7 +25,11 @@ export default defineConfig({
         generatedRouteTree: "src/routeTree.gen.ts",
       },
     }),
-    nitro({ preset: "vercel", noExternals: ["tslib"] }),
+    nitro({
+      preset: "vercel",
+      noExternals: ["tslib"],
+      traceDeps: ["tslib*"],
+    }),
     viteReact(),
   ],
 });
