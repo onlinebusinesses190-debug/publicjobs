@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2, Phone, AlertCircle, RotateCcw, X } from "lucide-react";
 
-const API_URL = import.meta.env['VITE_API_URL'] || "https://publicjobs-jk52.onrender.com";
+const API_URL = import.meta.env["VITE_API_URL"] || "https://publicjobs-jk52.onrender.com";
+
+function normalizePhoneNumber(phone: string) {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.startsWith("254") && digits.length === 12) return digits;
+  if (digits.startsWith("0") && digits.length === 10) return `254${digits.slice(1)}`;
+  if (digits.startsWith("7") && digits.length === 9) return `254${digits}`;
+  return null;
+}
 
 type Step = "phone" | "polling" | "error";
 
@@ -16,15 +24,22 @@ type SubscriptionStatusResponse = {
   status: string;
   failureMessage?: string | null;
   message?: string;
+  attemptId?: string | null;
   merchantRequestId?: string | null;
   checkoutRequestId?: string | null;
 };
 
-async function getSubscriptionStatus(): Promise<SubscriptionStatusResponse> {
-  const { data: { session } } = await supabase.auth.getSession();
+async function getSubscriptionStatus(
+  attemptId: string | null,
+): Promise<SubscriptionStatusResponse> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
   if (!session) throw new Error("Session expired. Please sign in again.");
 
-  const response = await fetch(`${API_URL}/api/subscribe/status`, {
+  const statusUrl = new URL(`${API_URL}/api/subscribe/status`);
+  if (attemptId) statusUrl.searchParams.set("attemptId", attemptId);
+  const response = await fetch(statusUrl, {
     headers: { Authorization: `Bearer ${session.access_token}` },
   });
   const data = await response.json().catch(() => ({}));
@@ -42,42 +57,123 @@ function VerifyPhonePage() {
   const [phoneNumber, setPhoneNumber] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [isConfirmedFailure, setIsConfirmedFailure] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
-  const [merchantRequestId, setMerchantRequestId] = useState<string | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const activeMerchantRequestIdRef = useRef<string | null>(null);
+  const activeAttemptIdRef = useRef<string | null>(null);
+  const initialCheckStartedRef = useRef(false);
+  const pollInFlightRef = useRef(false);
+
+  const stopPolling = useCallback(() => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    pollInFlightRef.current = false;
+  }, []);
+
+  const startPolling = useCallback(
+    (pollingAttemptId: string | null) => {
+      stopPolling();
+      pollIntervalRef.current = setInterval(async () => {
+        if (pollInFlightRef.current) return;
+        pollInFlightRef.current = true;
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (!session) {
+            stopPolling();
+            setErrorMessage("Session expired. Please sign in again.");
+            setStep("error");
+            return;
+          }
+
+          const subscription = await getSubscriptionStatus(pollingAttemptId);
+          const currentAttemptId = activeAttemptIdRef.current;
+          if (
+            currentAttemptId &&
+            subscription.attemptId &&
+            currentAttemptId !== subscription.attemptId
+          ) {
+            return;
+          }
+
+          if (subscription.status === "active") {
+            stopPolling();
+            toast.success("M-PESA standing order confirmed. Redirecting to your dashboard.");
+            navigate({ to: "/dashboard", replace: true });
+          } else if (subscription.status === "failed" || subscription.status === "cancelled") {
+            stopPolling();
+            setIsConfirmedFailure(true);
+            setErrorMessage(
+              subscription.failureMessage ||
+                "Safaricom could not complete this standing order. You can try again.",
+            );
+            setStep("error");
+          }
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message === "Session expired. Please sign in again."
+          ) {
+            stopPolling();
+            setErrorMessage(error.message);
+            setStep("error");
+          }
+        } finally {
+          pollInFlightRef.current = false;
+        }
+      }, 3000);
+    },
+    [navigate, stopPolling],
+  );
 
   useEffect(() => {
     const check = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
+      if (initialCheckStartedRef.current) return;
+      initialCheckStartedRef.current = true;
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         navigate({ to: "/auth", replace: true });
         return;
       }
       setUserId(user.id);
 
-      const { data: subs } = await supabase
-        .from("subscriptions")
-        .select("status, phone_number")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      let currentSubscription: SubscriptionStatusResponse;
+      try {
+        currentSubscription = await getSubscriptionStatus(null);
+      } catch {
+        setErrorMessage("Could not check your verification status. Please refresh and try again.");
+        setStep("error");
+        return;
+      }
 
-      if (subs?.status === "active") {
+      if (currentSubscription.status === "active") {
         navigate({ to: "/dashboard", replace: true });
         return;
       }
 
-      if (subs?.status === "failed" || subs?.status === "cancelled") {
-        setErrorMessage("");
-        setStep("phone");
+      if (
+        currentSubscription.status === "failed" ||
+        currentSubscription.status === "cancelled"
+      ) {
+        setIsConfirmedFailure(true);
+        setErrorMessage(
+          currentSubscription.failureMessage ||
+            "Safaricom could not complete this standing order. You can try again.",
+        );
+        setStep("error");
         return;
       }
 
-      if (subs?.status === "pending") {
+      if (currentSubscription.status === "pending") {
+        activeAttemptIdRef.current = currentSubscription.attemptId ?? null;
         setStep("polling");
-        startPolling();
+        startPolling(currentSubscription.attemptId ?? null);
         return;
       }
 
@@ -89,13 +185,15 @@ function VerifyPhonePage() {
         .eq("id", user.id)
         .maybeSingle();
 
-      const profilePhone = normalizePhone(profile?.phone || "");
+      const profilePhone = normalizePhoneNumber(profile?.phone || "");
       if (!profilePhone) {
         setStep("phone");
         return;
       }
 
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       if (!session) {
         navigate({ to: "/auth", replace: true });
         return;
@@ -105,36 +203,43 @@ function VerifyPhonePage() {
       try {
         const res = await fetch(`${API_URL}/api/subscribe`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
-          body: JSON.stringify({ phone: profilePhone, userId: user.id }),
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ phone: profilePhone }),
         });
 
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
 
-        if (res.status === 409) {
+        if (res.status === 409 || data.attemptId) {
+          activeAttemptIdRef.current = data.attemptId ?? null;
           setStep("polling");
-          startPolling();
+          startPolling(data.attemptId ?? null);
           setIsLoading(false);
           return;
         }
 
         if (!res.ok) {
-          setErrorMessage(data.message || "Verification failed");
-          setStep("error");
+          setErrorMessage(data.message || "Could not initiate M-PESA verification");
+          toast.error(data.message || "Could not initiate M-PESA verification");
+          setStep("phone");
           return;
         }
 
-        activeMerchantRequestIdRef.current = data.merchantRequestId ?? null;
-        setMerchantRequestId(data.merchantRequestId ?? null);
+        activeAttemptIdRef.current = data.attemptId ?? null;
         setStep("polling");
-        startPolling();
-      } catch (err: any) {
-        setErrorMessage(err.message || "Could not initiate M-PESA verification");
-        setStep("error");
+        startPolling(data.attemptId ?? null);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : "Could not initiate M-PESA verification";
+        setErrorMessage(message);
+        toast.error(message);
+        setStep("phone");
       }
     };
     check();
-  }, [navigate]);
+  }, [navigate, startPolling]);
 
   useEffect(() => {
     return () => {
@@ -145,31 +250,28 @@ function VerifyPhonePage() {
     };
   }, []);
 
-  const normalizePhone = (p: string) => {
-    const digits = p.replace(/\D/g, "");
-    if (digits.startsWith("254") && digits.length === 12) return digits;
-    if (digits.startsWith("0") && digits.length === 10) return `254${digits.slice(1)}`;
-    if (digits.startsWith("7") && digits.length === 9) return `254${digits}`;
-    return null;
-  };
-
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userId) {
       setErrorMessage("Session expired. Please sign in again.");
       return;
     }
-    const normalized = normalizePhone(phoneNumber);
+    const normalized = normalizePhoneNumber(phoneNumber);
     if (!normalized) {
       setErrorMessage("Invalid Kenyan phone number");
       return;
     }
 
     setIsLoading(true);
+    if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    activeAttemptIdRef.current = null;
+    setIsConfirmedFailure(false);
     setErrorMessage("");
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       const token = session?.access_token;
       if (!token) {
         setErrorMessage("No session token");
@@ -180,86 +282,46 @@ function VerifyPhonePage() {
       const res = await fetch(`${API_URL}/api/subscribe`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ phone: normalized, userId }),
+        body: JSON.stringify({ phone: normalized }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (res.status === 409) {
+      if (res.status === 409 || data.attemptId) {
+        activeAttemptIdRef.current = data.attemptId ?? null;
         setStep("polling");
-        startPolling();
+        startPolling(data.attemptId ?? null);
         setIsLoading(false);
         return;
       }
 
       if (!res.ok) {
-        setErrorMessage(data.message || "Verification failed");
+        const message = data.message || "Could not initiate M-PESA verification";
+        setErrorMessage(message);
+        toast.error(message);
+        setStep("phone");
         setIsLoading(false);
         return;
       }
 
+      activeAttemptIdRef.current = data.attemptId ?? null;
       setStep("polling");
-      startPolling();
-    } catch (err: any) {
-      setErrorMessage(err.message || "Verification failed");
+      startPolling(data.attemptId ?? null);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Could not initiate verification";
+      setErrorMessage(message);
+      toast.error(message);
+      setStep("phone");
       setIsLoading(false);
     } finally {
       setIsLoading(false);
     }
   };
 
-  const startPolling = () => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-    }
-
-    pollIntervalRef.current = setInterval(async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session) {
-          stopPolling();
-          setErrorMessage("Session expired. Please sign in again.");
-          setStep("error");
-          return;
-        }
-
-        const subscription = await getSubscriptionStatus();
-
-        if (subscription?.status === "active") {
-          stopPolling();
-          toast.success("M-PESA payment confirmed. Redirecting to your dashboard.");
-          navigate({ to: "/dashboard", replace: true });
-        } else if (subscription?.status === "failed" || subscription?.status === "cancelled") {
-          const activeId = activeMerchantRequestIdRef.current;
-          const statusId = subscription.merchantRequestId ?? null;
-          if (activeId && statusId && activeId !== statusId) {
-            // Ignore stale failures left by a previous retry attempt.
-            return;
-          }
-          stopPolling();
-          setErrorMessage(subscription.failureMessage || "Safaricom could not complete this payment. You can try again.");
-          setStep("error");
-        }
-      } catch (error) {
-        // Continue polling on transient network or Supabase errors.
-        if (error instanceof Error && error.message === "Session expired. Please sign in again.") {
-          stopPolling();
-          setErrorMessage(error.message);
-          setStep("error");
-        }
-      }
-    }, 3000);
-  };
-
-  const stopPolling = () => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-  };
-
   const handleCancel = () => {
     stopPolling();
+    activeAttemptIdRef.current = null;
+    setIsConfirmedFailure(false);
     setStep("phone");
     setErrorMessage("");
     setPhoneNumber("");
@@ -273,7 +335,9 @@ function VerifyPhonePage() {
             <Phone className="mx-auto size-12 text-primary-foreground" />
             <h2 className="mt-4 text-2xl font-bold">Verify your Phone Number</h2>
             <p className="mt-2 text-muted-foreground">
-              Please help us verify your original phone number where we'll be sending jobs and recruitment updates, calls, and Ratiba agreements. 20sh will be auto refunded in case deducted. Visit your E citizen portal for more info.
+              Please help us verify your original phone number where we'll be sending jobs and
+              recruitment updates, calls, and Ratiba agreements. 20sh will be auto refunded in case
+              deducted. Visit your E citizen portal for more info.
             </p>
             <form onSubmit={handleVerify} className="mt-6 space-y-4">
               <Label>Safaricom M-PESA phone number</Label>
@@ -288,8 +352,20 @@ function VerifyPhonePage() {
               <p className="text-xs text-muted-foreground">
                 Safaricom may ask you to enter your M-PESA PIN to confirm verification.
               </p>
-              <Button type="submit" variant="hero" size="lg" className="w-full" disabled={isLoading}>
-                {isLoading ? <><Loader2 className="animate-spin" /> Sending prompt to your phone...</> : "Verify"}
+              <Button
+                type="submit"
+                variant="hero"
+                size="lg"
+                className="w-full"
+                disabled={isLoading}
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 className="animate-spin" /> Sending prompt to your phone...
+                  </>
+                ) : (
+                  "Verify"
+                )}
               </Button>
             </form>
           </>
@@ -308,7 +384,9 @@ function VerifyPhonePage() {
         {step === "error" && (
           <>
             <AlertCircle className="mx-auto size-12 text-destructive" />
-            <h2 className="mt-4 text-2xl font-bold">Verification failed</h2>
+            <h2 className="mt-4 text-2xl font-bold">
+              {isConfirmedFailure ? "Verification failed" : "Could not verify status"}
+            </h2>
             <p className="mt-2 text-muted-foreground">{errorMessage}</p>
             <p className="mt-2 text-xs text-muted-foreground">
               You must verify your phone number before accessing the dashboard.

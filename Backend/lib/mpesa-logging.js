@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 
 const NAIROBI_TIME_ZONE = "Africa/Nairobi";
 const REDACTED = "[REDACTED]";
-const SENSITIVE_KEY = /password|passkey|secret|token|authorization|cookie|phone|msisdn|party.?a|account.?reference|email/i;
+const SENSITIVE_KEY =
+  /password|passkey|secret|token|authorization|cookie|pin|api.?key|consumer.?key|credential|phone|msisdn|party.?a|account.?reference|email/i;
 
 function isSensitiveKey(key) {
   if (/^(phone|msisdn)(suffix|last4|lastfour)$/i.test(key)) return false;
@@ -46,31 +47,37 @@ export function createRequestContext(req, operation) {
 
 export function sanitizeForLog(value, depth = 0) {
   if (depth > 6) return "[TRUNCATED]";
-  if (Array.isArray(value)) return value.slice(0, 30).map((item) => sanitizeForLog(item, depth + 1));
+  if (Array.isArray(value))
+    return value.slice(0, 30).map((item) => sanitizeForLog(item, depth + 1));
   if (value && typeof value === "object") {
     const namedField = value.name ?? value.Name;
     return Object.fromEntries(
-      Object.entries(value).slice(0, 50).map(([key, item]) => [
-        key,
-        isSensitiveKey(key) ||
-        ((key === "value" || key === "Value") && namedField && isSensitiveKey(String(namedField)))
-          ? REDACTED
-          : sanitizeForLog(item, depth + 1),
-      ]),
+      Object.entries(value)
+        .slice(0, 50)
+        .map(([key, item]) => [
+          key,
+          isSensitiveKey(key) ||
+          ((key === "value" || key === "Value") && namedField && isSensitiveKey(String(namedField)))
+            ? REDACTED
+            : sanitizeForLog(item, depth + 1),
+        ]),
     );
   }
-  if (typeof value === "string") return value.length > 1000 ? `${value.slice(0, 1000)}…[TRUNCATED]` : value;
+  if (typeof value === "string")
+    return value.length > 1000 ? `${value.slice(0, 1000)}…[TRUNCATED]` : value;
   return value;
 }
 
 export function logRequest(event, context = {}, details = {}) {
-  console.log(JSON.stringify({
-    timestamp: formatLogTime(),
-    level: "info",
-    event,
-    ...context,
-    ...sanitizeForLog(details),
-  }));
+  console.log(
+    JSON.stringify({
+      timestamp: formatLogTime(),
+      level: "info",
+      event,
+      ...context,
+      ...sanitizeForLog(details),
+    }),
+  );
 }
 
 export function logRequestError(event, context = {}, error, details = {}) {
@@ -93,12 +100,14 @@ export function logRequestError(event, context = {}, error, details = {}) {
         hint: error?.hint,
       };
 
-  console.error(JSON.stringify({
-    timestamp: formatLogTime(),
-    level: "error",
-    event,
-    ...context,
-    ...sanitizeForLog(details),
-    error: sanitizeForLog(errorDetails),
-  }));
+  console.error(
+    JSON.stringify({
+      timestamp: formatLogTime(),
+      level: "error",
+      event,
+      ...context,
+      ...sanitizeForLog(details),
+      error: sanitizeForLog(errorDetails),
+    }),
+  );
 }
