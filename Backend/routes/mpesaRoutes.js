@@ -664,24 +664,38 @@ router.post("/api/mpesa/callback", async (req, res) => {
     }
 
     // Ratiba uses lowercase responseHeader / responseData (NOT ResultCode / ResponseCode).
+    // responseData is an array of {name, value} pairs (Safaricom Ratiba callback schema).
     const responseHeader = payload.responseHeader ?? payload.ResponseHeader;
-    const responseData = payload.responseData ?? payload.ResponseData;
+    const responseDataArray = Array.isArray(payload.responseData)
+      ? payload.responseData
+      : Array.isArray(payload.ResponseData)
+      ? payload.ResponseData
+      : [];
+
+    const responseDataObj = {};
+    for (const item of responseDataArray) {
+      if (item && item.name) {
+        responseDataObj[item.name] = item.value;
+      }
+    }
 
     const responseCode =
       responseHeader?.responseCode ??
       payload.responseCode ??
       payload.ResponseCode ??
-      responseData?.responseCode;
+      responseDataObj.ResponseCode ??
+      responseDataObj.responseCode;
     const responseDescription =
       responseHeader?.responseDescription ??
       payload.responseDescription ??
       payload.ResponseDescription ??
-      responseData?.responseDescription;
+      responseDataObj.ResponseDescription ??
+      responseDataObj.responseDescription;
 
     // Extract identifiers for correlation and idempotency.
     const transactionId =
-      responseData?.transactionID ??
-      responseData?.TransactionID ??
+      responseDataObj.TransactionID ??
+      responseDataObj.transactionID ??
       payload.transactionID ??
       payload.TransactionID;
     const requestRefId =
@@ -739,9 +753,7 @@ router.post("/api/mpesa/callback", async (req, res) => {
 
       if (
         (transactionId && storedTxnId && String(transactionId) === String(storedTxnId)) ||
-        (requestRefId && storedRefId && String(requestRefId) === String(storedRefId)) ||
-        (merchantRequestId && storedMerchantId && String(merchantRequestId) === String(storedMerchantId)) ||
-        (checkoutRequestId && storedCheckoutId && String(checkoutRequestId) === String(storedCheckoutId))
+        (requestRefId && storedRefId && String(requestRefId) === String(storedRefId))
       ) {
         targetRow = row;
         break;
