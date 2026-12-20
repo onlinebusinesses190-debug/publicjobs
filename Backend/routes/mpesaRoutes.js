@@ -394,7 +394,7 @@ router.post("/api/subscribe", async (req, res) => {
 
     const mpesaResponse = await initiateStandingOrder(
       normalizedPhone,
-      2000,
+      20,
       user.id,
       { requestId: req.requestId, userId: user.id },
       customStoId,
