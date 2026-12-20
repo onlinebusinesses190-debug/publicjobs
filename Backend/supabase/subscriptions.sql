@@ -9,6 +9,9 @@ create table if not exists public.subscriptions (
   merchant_request_id text
 );
 
+alter table public.subscriptions
+  add column if not exists safaricom_response text;
+
 create index if not exists subscriptions_user_id_idx
   on public.subscriptions (user_id);
 
