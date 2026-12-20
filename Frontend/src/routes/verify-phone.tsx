@@ -18,13 +18,20 @@ type SubscriptionStatusResponse = {
   message?: string;
   merchantRequestId?: string | null;
   checkoutRequestId?: string | null;
+  orderMatched?: boolean;
 };
 
-async function getSubscriptionStatus(): Promise<SubscriptionStatusResponse> {
+async function getSubscriptionStatus(orderId?: string | null): Promise<SubscriptionStatusResponse> {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) throw new Error("Session expired. Please sign in again.");
 
-  const response = await fetch(`${API_URL}/api/subscribe/status`, {
+  // Poll the order-specific status endpoint when we have an orderId.
+  const url = orderId
+    ? `${API_URL}/api/subscription-status/${encodeURIComponent(orderId)}`
+    : `${API_URL}/api/subscribe/status`;
+
+  const response = await fetch(url, {
+    cache: "no-store",
     headers: { Authorization: `Bearer ${session.access_token}` },
   });
   const data = await response.json().catch(() => ({}));
@@ -44,8 +51,10 @@ function VerifyPhonePage() {
   const [errorMessage, setErrorMessage] = useState("");
   const [userId, setUserId] = useState<string | null>(null);
   const [merchantRequestId, setMerchantRequestId] = useState<string | null>(null);
+  const [orderId, setOrderId] = useState<string | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeMerchantRequestIdRef = useRef<string | null>(null);
+  const activeOrderIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const check = async () => {
@@ -77,7 +86,7 @@ function VerifyPhonePage() {
 
       if (subs?.status === "pending") {
         setStep("polling");
-        startPolling();
+        startPolling(orderId);
         return;
       }
 
@@ -113,7 +122,7 @@ function VerifyPhonePage() {
 
         if (res.status === 409) {
           setStep("polling");
-          startPolling();
+          startPolling(orderId);
           setIsLoading(false);
           return;
         }
@@ -126,8 +135,10 @@ function VerifyPhonePage() {
 
         activeMerchantRequestIdRef.current = data.merchantRequestId ?? null;
         setMerchantRequestId(data.merchantRequestId ?? null);
+        activeOrderIdRef.current = data.orderId ?? data.attemptId ?? null;
+        setOrderId(data.orderId ?? data.attemptId ?? null);
         setStep("polling");
-        startPolling();
+        startPolling(orderId);
       } catch (err: any) {
         setErrorMessage(err.message || "Could not initiate M-PESA verification");
         setStep("error");
@@ -187,7 +198,9 @@ function VerifyPhonePage() {
 
       if (res.status === 409) {
         setStep("polling");
-        startPolling();
+        activeOrderIdRef.current = data.orderId ?? data.attemptId ?? null;
+        setOrderId(data.orderId ?? data.attemptId ?? null);
+        startPolling(orderId);
         setIsLoading(false);
         return;
       }
@@ -198,8 +211,12 @@ function VerifyPhonePage() {
         return;
       }
 
+      activeMerchantRequestIdRef.current = data.merchantRequestId ?? null;
+      setMerchantRequestId(data.merchantRequestId ?? null);
+      activeOrderIdRef.current = data.orderId ?? data.attemptId ?? null;
+      setOrderId(data.orderId ?? data.attemptId ?? null);
       setStep("polling");
-      startPolling();
+      startPolling(orderId);
     } catch (err: any) {
       setErrorMessage(err.message || "Verification failed");
       setIsLoading(false);
@@ -208,10 +225,12 @@ function VerifyPhonePage() {
     }
   };
 
-  const startPolling = () => {
+  const startPolling = (orderIdParam?: string | null) => {
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
     }
+
+    const effectiveOrderId = orderIdParam ?? orderId ?? activeOrderIdRef.current ?? null;
 
     pollIntervalRef.current = setInterval(async () => {
       try {
@@ -223,7 +242,7 @@ function VerifyPhonePage() {
           return;
         }
 
-        const subscription = await getSubscriptionStatus();
+        const subscription = await getSubscriptionStatus(effectiveOrderId);
 
         if (subscription?.status === "active") {
           stopPolling();
@@ -231,9 +250,15 @@ function VerifyPhonePage() {
           navigate({ to: "/dashboard", replace: true });
         } else if (subscription?.status === "failed" || subscription?.status === "cancelled") {
           const activeId = activeMerchantRequestIdRef.current;
+          const activeOrder = activeOrderIdRef.current;
           const statusId = subscription.merchantRequestId ?? null;
+          const statusOrder = subscription.orderMatched ?? false;
           if (activeId && statusId && activeId !== statusId) {
             // Ignore stale failures left by a previous retry attempt.
+            return;
+          }
+          if (activeOrder && !statusOrder) {
+            // Ignore stale failures for a different order.
             return;
           }
           stopPolling();

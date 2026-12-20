@@ -1,6 +1,7 @@
 import express from "express";
 import { randomUUID } from "node:crypto";
 import mpesaRoutes from "./routes/mpesaRoutes.js";
+import { reconcilePendingStandingOrders } from "./services/mpesa.js";
 import { logRequest, logRequestError } from "./lib/mpesa-logging.js";
 
 const app = express();
@@ -83,6 +84,14 @@ app.get("/api/config/status", (_req, res) => {
 });
 
 app.use(mpesaRoutes);
+
+// Reconciliation timer: query standing orders stuck in 'pending' for > 2 min,
+// every 60 seconds, to recover from missed Safaricom callbacks.
+setInterval(() => {
+  reconcilePendingStandingOrders({ operation: "reconciliation.timer" }).catch((err) => {
+    logRequestError("ratiba.reconciliation.timer_failed", { operation: "reconciliation.timer" }, err);
+  });
+}, 60 * 1000).unref();
 
 app.use((error, req, res, _next) => {
   logRequestError("http.unhandled_error", {
