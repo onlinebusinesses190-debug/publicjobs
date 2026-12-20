@@ -332,7 +332,6 @@ export async function reconcilePendingStandingOrders(context = {}) {
     return { processed: 0 };
   }
 
-  const accessToken = await getMpesaToken(context);
   const baseUrl = isProduction()
     ? "https://api.safaricom.co.ke"
     : "https://sandbox.safaricom.co.ke";
@@ -362,13 +361,24 @@ export async function reconcilePendingStandingOrders(context = {}) {
       continue;
     }
 
+    // Fetch a fresh token per query to avoid expiry mid-loop.
+    let queryToken;
+    try {
+      queryToken = await getMpesaToken(context);
+    } catch (tokenError) {
+      logRequestError("ratiba.reconciliation.token_failed", context, tokenError, {
+        subscriptionId: row.id,
+      });
+      continue;
+    }
+
     try {
       const queryResponse = await axios.post(
         `${baseUrl}/standingorder/v1/queryStandingOrder`,
         queryPayload,
         {
           headers: {
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${queryToken}`,
             "Content-Type": "application/json",
           },
           timeout: 20000,
@@ -421,10 +431,18 @@ export async function reconcilePendingStandingOrders(context = {}) {
       }
       // If responseCode is undefined, the order is still processing; leave as pending.
     } catch (queryError) {
-      logRequestError("ratiba.reconciliation.query_failed", context, queryError, {
-        subscriptionId: row.id,
-        providerBody: sanitizeForLog(queryError.response?.data),
-      });
+      const httpStatus = queryError.response?.status;
+      if (httpStatus === 401) {
+        logRequest("ratiba.reconciliation.query_unauthorized", context, {
+          subscriptionId: row.id,
+          note: "Standing Order Query API rejected access token (may require production/Ratiba-enabled shortcode)",
+        });
+      } else {
+        logRequestError("ratiba.reconciliation.query_failed", context, queryError, {
+          subscriptionId: row.id,
+          providerBody: sanitizeForLog(queryError.response?.data),
+        });
+      }
     }
   }
 
