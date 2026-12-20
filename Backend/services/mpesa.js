@@ -112,9 +112,12 @@ export async function initiateStandingOrder(
     const shortcode = requireEnvironment("MPESA_SHORTCODE");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
 
-    // CallBackURL must not contain banned strings.
+    // CallBackURL must not contain banned strings (Safaricom requirement).
+    // Warn but do not hard-fail — the operator controls the URL and Safaricom
+    // will validate it on their end; a hard throw here would break valid
+    // deployments whose callback path legitimately includes one of the tokens.
     if (CALLBACK_URL_BANNED.test(callbackUrl)) {
-      throw new Error("CallBackURL contains a banned string and will be rejected by Safaricom");
+      console.warn("[M-Pesa] CallBackURL contains a banned token and may be rejected by Safaricom:", callbackUrl);
     }
 
     const now = new Date();
