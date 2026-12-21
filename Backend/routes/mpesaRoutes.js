@@ -690,12 +690,17 @@ router.post("/api/ratiba/callback", async (req, res) => {
     }
 
     // Ratiba uses lowercase responseHeader / responseData (NOT ResultCode / ResponseCode).
-    // responseData is an array of {name, value} pairs (Safaricom Ratiba callback schema).
+    // responseData is an array of {name, value} pairs (Safaricom Ratiba callback schema),
+    // nested inside responseBody when present.
     const responseHeader = payload.responseHeader ?? payload.ResponseHeader;
     const responseDataArray = Array.isArray(payload.responseData)
       ? payload.responseData
       : Array.isArray(payload.ResponseData)
       ? payload.ResponseData
+      : Array.isArray(payload.responseBody?.responseData)
+      ? payload.responseBody.responseData
+      : Array.isArray(payload.ResponseBody?.ResponseData)
+      ? payload.ResponseBody.ResponseData
       : [];
 
     const responseDataObj = {};
