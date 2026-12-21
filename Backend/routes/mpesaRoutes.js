@@ -391,7 +391,60 @@ router.post("/api/subscribe", async (req, res) => {
     }
 
     const customStoId = randomUUID();
-    const requestMetadata = JSON.stringify({ request: { customStoId } });
+    const safaricomResponsePayload = {
+      request: { customStoId },
+      providerReferences: {
+        requestRefId: null,
+        responseRefId: null,
+        merchantRequestId: null,
+        checkoutRequestId: null,
+      },
+      providerResponse: null,
+    };
+
+    // Create the subscription row FIRST so it exists even if M-Pesa rejects.
+    // Status stays 'pending' until the callback or reconciliation resolves it.
+    if (existingSubs?.id) {
+      subscriptionRowId = existingSubs.id;
+      const { data: resetRow, error: resetError } = await supabase
+        .from("subscriptions")
+        .update({
+          phone_number: normalizedPhone,
+          status: "pending",
+          checkout_request_id: null,
+          merchant_request_id: null,
+          safaricom_response: JSON.stringify(safaricomResponsePayload),
+        })
+        .eq("id", subscriptionRowId)
+        .in("status", ["pending", "failed", "cancelled"])
+        .select("id")
+        .maybeSingle();
+      if (resetError || !resetRow) {
+        console.error("Could not reset subscription for retry:", resetError);
+        return res.status(409).json({ success: false, message: "Subscription state changed; please retry." });
+      }
+    } else {
+      const { data: insertedRow, error: insertError } = await supabase
+        .from("subscriptions")
+        .insert({
+          user_id: user.id,
+          phone_number: normalizedPhone,
+          status: "pending",
+          checkout_request_id: null,
+          merchant_request_id: null,
+          safaricom_response: JSON.stringify(safaricomResponsePayload),
+        })
+        .select("id")
+        .single();
+      if (insertError || !insertedRow) {
+        console.error("Could not create subscription record:", insertError);
+        return res.status(500).json({
+          success: false,
+          message: "Could not create subscription record",
+        });
+      }
+      subscriptionRowId = insertedRow.id;
+    }
 
     const mpesaResponse = await initiateStandingOrder(
       normalizedPhone,
@@ -421,58 +474,31 @@ router.post("/api/subscribe", async (req, res) => {
       null;
 
     // Persist provider references + raw response in safaricom_response (JSON).
-    const safaricomResponsePayload = {
-      request: { customStoId },
-      providerReferences: {
-        requestRefId: providerRequestRefId ?? null,
-        responseRefId: providerResponseRefId ?? null,
-        merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
-        checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
-      },
-      providerResponse: mpesaResponse,
+    const updatePayload = {
+      ...(checkoutRequestId ? { checkout_request_id: String(checkoutRequestId) } : {}),
+      ...(merchantRequestId ? { merchant_request_id: String(merchantRequestId) } : {}),
+      safaricom_response: JSON.stringify({
+        request: { customStoId },
+        providerReferences: {
+          requestRefId: providerRequestRefId ?? null,
+          responseRefId: providerResponseRefId ?? null,
+          merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
+          checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
+        },
+        providerResponse: mpesaResponse,
+      }),
     };
 
-    let subscriptionRowId = null;
-    if (existingSubs?.id) {
-      subscriptionRowId = existingSubs.id;
-      const { data: resetRow, error: resetError } = await supabase
-        .from("subscriptions")
-        .update({
-          phone_number: normalizedPhone,
-          status: "pending",
-          checkout_request_id: checkoutRequestId ?? null,
-          merchant_request_id: merchantRequestId ?? null,
-          safaricom_response: JSON.stringify(safaricomResponsePayload),
-        })
-        .eq("id", subscriptionRowId)
-        .in("status", ["pending", "failed", "cancelled"])
-        .select("id")
-        .maybeSingle();
-      if (resetError || !resetRow) {
-        console.error("Could not reset subscription for retry:", resetError);
-        return res.status(409).json({ success: false, message: "Subscription state changed; please retry." });
-      }
-    } else {
-      const { data: insertedRow, error: insertError } = await supabase
-        .from("subscriptions")
-        .insert({
-          user_id: user.id,
-          phone_number: normalizedPhone,
-          status: "pending",
-          checkout_request_id: checkoutRequestId ?? null,
-          merchant_request_id: merchantRequestId ?? null,
-          safaricom_response: JSON.stringify(safaricomResponsePayload),
-        })
-        .select("id")
-        .single();
-      if (insertError || !insertedRow) {
-        console.error("Could not create subscription record:", insertError);
-        return res.status(500).json({
-          success: false,
-          message: "Could not create subscription record",
-        });
-      }
-      subscriptionRowId = insertedRow.id;
+    const { data: updatedRow, error: updateError } = await supabase
+      .from("subscriptions")
+      .update(updatePayload)
+      .eq("id", subscriptionRowId)
+      .eq("status", "pending")
+      .select("id")
+      .maybeSingle();
+    if (updateError || !updatedRow) {
+      console.error("Could not store Safaricom response references:", updateError);
+      return res.status(409).json({ success: false, message: "Subscription state changed; please retry." });
     }
 
     console.log(`Ratiba standing order initiated for user ${user.id}`, { orderRefId: providerRequestRefId, customStoId });

@@ -122,7 +122,7 @@ function VerifyPhonePage() {
 
         if (res.status === 409) {
           setStep("polling");
-          startPolling(orderId);
+          startPolling(activeOrderIdRef.current ?? null);
           setIsLoading(false);
           return;
         }
@@ -138,7 +138,7 @@ function VerifyPhonePage() {
         activeOrderIdRef.current = data.orderId ?? data.attemptId ?? null;
         setOrderId(data.orderId ?? data.attemptId ?? null);
         setStep("polling");
-        startPolling(orderId);
+        startPolling(data.orderId ?? data.attemptId ?? null);
       } catch (err: any) {
         setErrorMessage(err.message || "Could not initiate M-PESA verification");
         setStep("error");
@@ -200,7 +200,7 @@ function VerifyPhonePage() {
         setStep("polling");
         activeOrderIdRef.current = data.orderId ?? data.attemptId ?? null;
         setOrderId(data.orderId ?? data.attemptId ?? null);
-        startPolling(orderId);
+        startPolling(data.orderId ?? data.attemptId ?? null);
         setIsLoading(false);
         return;
       }
@@ -216,7 +216,7 @@ function VerifyPhonePage() {
       activeOrderIdRef.current = data.orderId ?? data.attemptId ?? null;
       setOrderId(data.orderId ?? data.attemptId ?? null);
       setStep("polling");
-      startPolling(orderId);
+      startPolling(data.orderId ?? data.attemptId ?? null);
     } catch (err: any) {
       setErrorMessage(err.message || "Verification failed");
       setIsLoading(false);
