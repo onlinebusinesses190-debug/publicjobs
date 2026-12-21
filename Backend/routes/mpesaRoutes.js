@@ -672,7 +672,7 @@ router.get("/api/subscription-status/:orderId", async (req, res) => {
   }
 });
 
-router.post("/api/mpesa/callback", async (req, res) => {
+router.post("/api/ratiba/callback", async (req, res) => {
   console.log("[M-Pesa Callback] Request received");
 
   // Log the RAW body before any parsing — required for debugging missed callbacks.
@@ -774,12 +774,33 @@ router.post("/api/mpesa/callback", async (req, res) => {
       }
       const storedRefId = safaricom?.providerReferences?.requestRefId;
       const storedTxnId = safaricom?.providerReferences?.responseRefId;
+      const storedCustomStoId = safaricom?.request?.customStoId;
       const storedMerchantId = row.merchant_request_id;
       const storedCheckoutId = row.checkout_request_id;
 
+      // Primary: match on provider references (requestRefID / TransactionID).
       if (
         (transactionId && storedTxnId && String(transactionId) === String(storedTxnId)) ||
         (requestRefId && storedRefId && String(requestRefId) === String(storedRefId))
+      ) {
+        targetRow = row;
+        break;
+      }
+      // Fallback: match on customStoId (present even when M-Pesa rejected before
+      // storing provider references) correlated via callback's requestRefID.
+      if (
+        requestRefId &&
+        storedCustomStoId &&
+        String(requestRefId) === String(storedCustomStoId)
+      ) {
+        targetRow = row;
+        break;
+      }
+      // Fallback: match on phone suffix from masked Msisdn in callback body.
+      if (
+        transactionId &&
+        row.phone_number &&
+        String(transactionId).endsWith(String(row.phone_number).slice(-4))
       ) {
         targetRow = row;
         break;

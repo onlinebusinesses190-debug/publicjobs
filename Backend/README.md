@@ -13,7 +13,7 @@ This folder is the standalone Express backend for Render.
 7. Add the environment variables from `.env.example` in Render.
 8. Deploy and verify `https://your-service.onrender.com/health`.
 
-Use `https://your-service.onrender.com/api/mpesa/callback` as `MPESA_CALLBACK_URL`.
+Use `https://your-service.onrender.com/api/ratiba/callback` as `MPESA_CALLBACK_URL`.
 
 ## Local run
 
@@ -27,4 +27,4 @@ npm start
 
 - `GET /health`
 - `POST /api/mpesa/subscribe`
-- `POST /api/mpesa/callback`
+- `POST /api/ratiba/callback`

@@ -105,7 +105,7 @@ test("builds a weekly Merchant External Third Party TILL request", () => {
     amount: 20,
     userId: "12345678-1234-1234-1234-123456789abc",
     shortcode: "123456",
-    callbackUrl: "https://example.test/api/mpesa/callback",
+    callbackUrl: "https://example.test/api/ratiba/callback",
     customStoId: "a1b2c3d4-1234-1234-1234-123456789abc",
     now: new Date("2026-12-19T10:00:00.000Z"),
   });
@@ -137,7 +137,7 @@ test("sends the corrected payload to the Ratiba endpoint without exposing creden
   process.env.MPESA_CONSUMER_KEY = "test-consumer-key";
   process.env.MPESA_CONSUMER_SECRET = "test-consumer-secret";
   process.env.MPESA_SHORTCODE = "123456";
-  process.env.MPESA_CALLBACK_URL = "https://example.test/api/mpesa/callback";
+  process.env.MPESA_CALLBACK_URL = "https://example.test/api/ratiba/callback";
   axios.get = async () => ({ status: 200, data: { access_token: "test-access-token" } });
   axios.post = async (url, payload, config) => {
     captured = { url, payload, config };
@@ -196,7 +196,7 @@ test("keeps a timed-out request pending because Safaricom may still send its cal
   process.env.MPESA_CONSUMER_KEY = "test-consumer-key";
   process.env.MPESA_CONSUMER_SECRET = "test-consumer-secret";
   process.env.MPESA_SHORTCODE = "123456";
-  process.env.MPESA_CALLBACK_URL = "https://example.test/api/mpesa/callback";
+  process.env.MPESA_CALLBACK_URL = "https://example.test/api/ratiba/callback";
   axios.get = async () => ({ status: 200, data: { access_token: "test-access-token" } });
   axios.post = async () => {
     const error = new Error("request timed out");

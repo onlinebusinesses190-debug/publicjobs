@@ -18,7 +18,7 @@ services:
       - key: MPESA_PASSKEY
         sync: false
       - key: MPESA_CALLBACK_URL
-        value: https://publicjobs-jk52.onrender.com/api/mpesa/callback
+        value: https://publicjobs-jk52.onrender.com/api/ratiba/callback
       - key: SUPABASE_URL
         value: https://qazyygsxlgaqfanhjema.supabase.co
       - key: SUPABASE_SERVICE_ROLE_KEY
