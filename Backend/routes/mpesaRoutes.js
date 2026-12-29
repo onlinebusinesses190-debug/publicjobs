@@ -202,7 +202,11 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     const responseHeader = mpesaResponse?.ResponseHeader ?? mpesaResponse?.responseHeader;
     const responseData = mpesaResponse?.ResponseData ?? mpesaResponse?.responseData;
     const providerRequestRefId =
-      responseHeader?.requestRefID ?? responseData?.requestRefId ?? mpesaResponse?.orderRefId ?? null;
+      responseHeader?.requestRefID ??
+      responseHeader?.responseRefID ??
+      responseData?.requestRefId ??
+      responseData?.responseRefId ??
+      mpesaResponse?.orderRefId ?? null;
     const checkoutRequestId =
       mpesaResponse?.CheckoutRequestID ??
       mpesaResponse?.checkoutRequestID ??
@@ -458,7 +462,11 @@ router.post("/api/subscribe", async (req, res) => {
     const responseHeader = mpesaResponse?.ResponseHeader ?? mpesaResponse?.responseHeader;
     const responseData = mpesaResponse?.ResponseData ?? mpesaResponse?.responseData;
     const providerRequestRefId =
-      responseHeader?.requestRefID ?? responseData?.requestRefId ?? mpesaResponse?.orderRefId ?? null;
+      responseHeader?.requestRefID ??
+      responseHeader?.responseRefID ??
+      responseData?.requestRefId ??
+      responseData?.responseRefId ??
+      mpesaResponse?.orderRefId ?? null;
     const providerResponseRefId =
       responseHeader?.responseRefID ?? responseData?.responseRefId ?? null;
     const checkoutRequestId =
@@ -731,6 +739,7 @@ router.post("/api/ratiba/callback", async (req, res) => {
       payload.TransactionID;
     const requestRefId =
       responseHeader?.requestRefID ??
+      responseHeader?.responseRefID ??
       payload.requestRefID ??
       payload.RequestRefID;
 
