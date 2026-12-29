@@ -22,6 +22,7 @@ import axios from "axios";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import {
+  formatNairobiDate,
   logRequest,
   logRequestError,
   sanitizeForLog,
@@ -119,8 +120,12 @@ export async function initiateStandingOrder(
       console.warn("[M-Pesa] CallBackURL contains a banned token and may be rejected by Safaricom:", callbackUrl);
     }
 
-    // StartDate = fixed 2027-01-01 (YYYYMMDD, Nairobi time).
-    const startDateStr = "20270101";
+    const now = new Date();
+
+    // StartDate = tomorrow in Nairobi, YYYYMMDD (future date per Safaricom requirement).
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const startDateStr = formatNairobiDate(tomorrow);
 
     // EndDate = fixed 2028-12-25 (weekly plan end date).
     const endDateStr = "20281225";
