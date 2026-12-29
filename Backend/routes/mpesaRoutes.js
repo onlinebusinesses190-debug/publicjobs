@@ -139,7 +139,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    const subscriptionAmount = amount === undefined ? 20 : Number(amount);
+    const subscriptionAmount = amount === undefined ? 50 : Number(amount);
     if (!Number.isInteger(subscriptionAmount) || subscriptionAmount < 1) {
       return res.status(400).json({
         success: false,
@@ -452,7 +452,7 @@ router.post("/api/subscribe", async (req, res) => {
 
     const mpesaResponse = await initiateStandingOrder(
       normalizedPhone,
-      20,
+      50,
       user.id,
       { requestId: req.requestId, userId: user.id },
       customStoId,
