@@ -14,7 +14,7 @@ services:
       - key: MPESA_CONSUMER_SECRET
         sync: false
       - key: MPESA_SHORTCODE
-        sync: false
+        value: 3240141
       - key: MPESA_PASSKEY
         sync: false
       - key: MPESA_CALLBACK_URL
