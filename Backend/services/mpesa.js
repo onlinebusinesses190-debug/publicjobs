@@ -141,7 +141,7 @@ export async function initiateStandingOrder(
     const standingOrderName = `PSJobs-${cleanUserId.slice(-8)}-${uniqueSuffix}`;
     // AccountReference: Safaricom limits to 12 characters max.
     const accountReference = cleanUserId.slice(0, 12);
-    const transactionDesc = "PSJobs Subscription".slice(0, 13);
+    const transactionDesc = `Till:${tillNumber}`.slice(0, 13);
     // PartyA must be a string per Safaricom API spec.
     const partyNumber = formattedPhone;
 
@@ -149,8 +149,10 @@ export async function initiateStandingOrder(
     const frequency = "3";
 
     // ReceiverPartyIdentifierType: "2" = Till, "4" = Paybill.
-    // 4574053 is a Till number, so use type "2" and the Merchant variant.
+    // Shortcode 4574053 is the Till used for BusinessShortCode; Till 3240141
+    // is where funds ultimately go — included in TransactionDesc.
     const receiverPartyIdentifierType = "2";
+    const tillNumber = "3240141";
     const transactionType =
       receiverPartyIdentifierType === "4"
         ? "Standing Order Pay Bill External Third Party"
