@@ -9,14 +9,10 @@ services:
     envVars:
       - key: MPESA_ENV
         value: sandbox
-      - key: MPESA_CONSUMER_KEY
-        sync: false
-      - key: MPESA_CONSUMER_SECRET
+      - key: PGWIZ_API_KEY
         sync: false
       - key: MPESA_SHORTCODE
         value: 4574053
-      - key: MPESA_PASSKEY
-        sync: false
       - key: MPESA_CALLBACK_URL
         value: https://publicjobs-jk52.onrender.com/api/ratiba/callback
       - key: SUPABASE_URL
