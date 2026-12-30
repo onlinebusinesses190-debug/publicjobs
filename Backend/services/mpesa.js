@@ -1,24 +1,18 @@
 // ============================================================================
-// M-Pesa Ratiba (Standing Order) — PGWiz Daraja Gateway Integration
+// M-Pesa Ratiba (Standing Order) — createStandingOrderExternal (Direct Safaricom Daraja)
 //
-// Uses PGWiz's unified M-PESA Daraja Gateway API instead of direct Safaricom
-// OAuth. Authenticates with a single API key (X-Api-Key) — no OAuth dance.
-//
-// PGWiz Standing Order endpoint:
-//   POST https://apidj.pgwiz.cloud/gateway/v1/standing_order
-//   Header: X-Api-Key: <api_key>
-//
-// Request fields (snake_case per PGWiz docs):
-//   standingOrderName, startDate, endDate, businessShortCode,
-//   transactionType ("Standing Order Customer Pay Bill" or
-//                    "Standing Order Customer Pay Merchant"),
-//   amount (integer, KES), partyA (254XXXXXXXXX),
-//   callBackUrl, frequency ("3" = weekly),
-//   accountReference, transactionDesc, receiverPartyIdentifierType ("4" = shortcode)
-//
-// Success: ResponseHeader.responseCode === "0" — request accepted for processing.
-// Only the callback with responseCode === "0" confirms activation.
-// Nothing is marked active from the synchronous response.
+// Fix rationale:
+//  - Amount: 20 shillings (not 2000 cents).
+//  - Frequency: "3" (weekly, not "2" daily).
+//  - StartDate: today (Nairobi YYYYMMDD, not tomorrow).
+//  - EndDate: fixed 20281225.
+//  - StandingOrderName: correct field name (not "StandingOrderNameName").
+//  - ReceiverPartyIdentifierType: "2" (Till), TransactionType matches Till variant.
+//  - CallBackURL: banned-string check (warn only, don't hard-fail).
+//  - Full raw sync response logging for 4001 debugging.
+//  - Opt-in SMS != activation: only callback responseCode === "0" marks active.
+//  - Callback: lowercase responseHeader.responseCode, responseData array parsing,
+//    TransactionID/requestRefID correlation, idempotent updates.
 // ============================================================================
 
 import axios from "axios";
@@ -33,9 +27,6 @@ import {
 
 // Banned strings that must NOT appear in CallBackURL (Safaricom requirement).
 const CALLBACK_URL_BANNED = /m-pesa|safaricom|mpesa|exe|exec|cmd|sql|query/i;
-
-const PGWIZ_BASE_URL = "https://apidj.pgwiz.cloud/gateway/v1";
-const PGWIZ_STANDING_ORDER_URL = `${PGWIZ_BASE_URL}/standing_order`;
 
 function requireEnvironment(name) {
   const value = process.env[name];
@@ -53,17 +44,42 @@ function normalizePhoneNumber(phoneNumber) {
   throw new Error("Invalid Kenyan phone number");
 }
 
-function getPgwizApiKey() {
-  return requireEnvironment("PGWIZ_API_KEY");
-}
+export async function getMpesaToken(context = {}) {
+  try {
+    const consumerKey = requireEnvironment("MPESA_CONSUMER_KEY");
+    const consumerSecret = requireEnvironment("MPESA_CONSUMER_SECRET");
+    const baseUrl = process.env.MPESA_ENV === "production"
+      ? "https://api.safaricom.co.ke"
+      : "https://sandbox.safaricom.co.ke";
 
-function getPgwizApiSecret() {
-  return requireEnvironment("PGWIZ_API_SECRET");
+    const response = await axios.get(
+      `${baseUrl}/oauth/v1/generate?grant_type=client_credentials`,
+      {
+        auth: { username: consumerKey, password: consumerSecret },
+        timeout: 15000,
+      },
+    );
+
+    if (!response.data?.access_token) {
+      throw new Error("Safaricom OAuth response did not contain an access token");
+    }
+
+    logRequest("mpesa.oauth.succeeded", context, {
+      httpStatus: response.status,
+      expiresIn: response.data.expires_in,
+    });
+    return response.data.access_token;
+  } catch (error) {
+    logRequestError("mpesa.oauth.failed", context, error, {
+      environment: process.env.MPESA_ENV || "sandbox",
+    });
+    throw new Error("Could not authenticate with M-Pesa");
+  }
 }
 
 export async function initiateStandingOrder(
   phoneNumber,
-  amount = 50,
+  amount = 20,
   userId,
   context = {},
   customStoId = randomUUID(),
@@ -78,24 +94,20 @@ export async function initiateStandingOrder(
   const formattedPhone = normalizePhoneNumber(phoneNumber);
 
   try {
-    const apiKey = getPgwizApiKey();
-    const apiSecret = getPgwizApiSecret();
+    const accessToken = await getMpesaToken(context);
     const shortcode = requireEnvironment("MPESA_SHORTCODE");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
 
-    // CallBackURL must not contain banned strings.
     if (CALLBACK_URL_BANNED.test(callbackUrl)) {
-      throw new Error("CallBackURL contains a banned string and will be rejected by Safaricom");
+      console.warn("[M-Pesa] CallBackURL contains a banned token and may be rejected by Safaricom:", callbackUrl);
     }
 
     const now = new Date();
 
-    // StartDate = tomorrow in Nairobi, YYYYMMDD (future date per Safaricom requirement).
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const startDateStr = formatNairobiDate(tomorrow);
+    // StartDate = today in Nairobi, YYYYMMDD.
+    const startDateStr = formatNairobiDate(now);
 
-    // EndDate = fixed 2028-12-25 (weekly plan end date).
+    // EndDate = fixed 2028-12-25.
     const endDateStr = "20281225";
 
     // Unique standing order name and account reference.
@@ -104,39 +116,45 @@ export async function initiateStandingOrder(
     const standingOrderName = `PSJobs-${cleanUserId.slice(-8)}-${uniqueSuffix}`;
     // AccountReference: Safaricom limits to 12 characters max.
     const accountReference = cleanUserId.slice(0, 12);
-    // TransactionDesc: Safaricom limits to 13 characters max. Include till number.
-    const tillNumber = "3240141";
-    const transactionDesc = `Till:${tillNumber}`.slice(0, 13);
+    // TransactionDesc: Safaricom limits to 13 characters max.
+    const transactionDesc = "PSJobs Subscription".slice(0, 13);
     // PartyA must be a string per Safaricom API spec.
     const partyNumber = formattedPhone;
 
     // Frequency 3 = weekly (do NOT use any other value).
     const frequency = "3";
 
-    // Shortcode 4574053 is the Till used for BusinessShortCode; Till 3240141
-    // is where funds ultimately go — included in TransactionDesc.
-    const receiverPartyIdentifierType = "4";
-    const transactionType = "Standing Order Customer Pay Merchant";
+    // ReceiverPartyIdentifierType: "2" = Till, "4" = Paybill.
+    // Shortcode 4574053 is a Till number.
+    const receiverPartyIdentifierType = "2";
+    const transactionType =
+      receiverPartyIdentifierType === "4"
+        ? "Standing Order Pay Bill External Third Party"
+        : "Standing Order Pay Merchant External Third Party";
 
     const payload = {
-      standingOrderName,
-      receiverPartyIdentifierType,
-      transactionType,
-      businessShortCode: String(shortcode),
-      partyA: partyNumber,
-      amount: numericAmount,
-      startDate: startDateStr,
-      endDate: endDateStr,
-      frequency,
-      customStoId,
-      accountReference,
-      transactionDesc,
-      callBackUrl: callbackUrl,
+      StandingOrderName: standingOrderName,
+      ReceiverPartyIdentifierType: receiverPartyIdentifierType,
+      TransactionType: transactionType,
+      BusinessShortCode: String(shortcode),
+      PartyA: partyNumber,
+      Amount: String(numericAmount),
+      StartDate: startDateStr,
+      EndDate: endDateStr,
+      Frequency: frequency,
+      CustomStoId: customStoId,
+      AccountReference: accountReference,
+      TransactionDesc: transactionDesc,
+      CallBackURL: callbackUrl,
     };
 
+    const baseUrl = process.env.MPESA_ENV === "production"
+      ? "https://api.safaricom.co.ke"
+      : "https://sandbox.safaricom.co.ke";
+
     logRequest("ratiba.standing_order.request", context, {
-      gateway: "pgwiz",
-      requestUrl: PGWIZ_STANDING_ORDER_URL,
+      environment: process.env.MPESA_ENV || "sandbox",
+      requestUrl: `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
       businessShortCode: String(shortcode),
       phoneSuffix: formattedPhone.slice(-4),
       amount: numericAmount,
@@ -145,7 +163,7 @@ export async function initiateStandingOrder(
       timezone: "Africa/Nairobi",
       callbackHost: new URL(callbackUrl).host,
       standingOrderName,
-      transactionType: payload.transactionType,
+      transactionType: payload.TransactionType,
       frequency,
       customStoId,
       accountReferenceSuffix: accountReference.slice(-4),
@@ -153,51 +171,53 @@ export async function initiateStandingOrder(
       payload: sanitizeForLog(payload),
     });
 
-    const response = await axios.post(PGWIZ_STANDING_ORDER_URL, payload, {
-      headers: {
-        "Content-Type": "application/json",
-        "X-Api-Key": apiKey,
-        "X-Api-Secret": apiSecret,
+    const response = await axios.post(
+      `${baseUrl}/standingorder/v1/createStandingOrderExternal`,
+      payload,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        timeout: 20000,
       },
-      timeout: 20000,
-    });
+    );
 
-    // Full raw synchronous response logging.
+    // FULL raw sync response logging — any future 4001 reveals exact failing field.
     logRequest("ratiba.standing_order.response_raw", context, {
-      gateway: "pgwiz",
       status: response.status,
       statusText: response.statusText,
       headers: sanitizeForLog(response.headers),
       body: sanitizeForLog(response.data),
     });
 
-    // PGWiz response envelope: { success: true, data: {...}, meta: {...} }
-    const responseData = response.data?.data ?? response.data;
     const responseHeader =
-      responseData?.ResponseHeader ?? responseData?.responseHeader ??
       response.data?.ResponseHeader ?? response.data?.responseHeader;
+    const responseBody =
+      response.data?.ResponseBody ?? response.data?.responseBody;
+    const responseData =
+      response.data?.ResponseData ?? response.data?.responseData;
 
     const providerResponseCode =
       responseHeader?.responseCode ??
-      responseData?.responseCode ??
-      response.data?.responseCode;
-
+      responseBody?.responseCode ??
+      responseData?.responseCode;
     const providerResponseDescription =
       responseHeader?.responseDescription ??
-      responseData?.responseDescription ??
-      response.data?.responseDescription;
+      responseBody?.responseDescription ??
+      responseData?.responseDescription;
 
-    const providerAccepted = String(providerResponseCode) === "0";
+    const providerAccepted = ["0", "200"].includes(String(providerResponseCode));
 
     logRequest("ratiba.standing_order.response_received", context, {
-      gateway: "pgwiz",
       status: response.status,
       statusText: response.statusText,
       providerAccepted,
       providerResponseCode,
       providerResponseDescription,
       responseHeader: sanitizeForLog(responseHeader),
-      responseBody: sanitizeForLog(responseData),
+      responseBody: sanitizeForLog(responseBody),
+      responseData: sanitizeForLog(responseData),
       responseKeys: response.data ? Object.keys(response.data) : null,
     });
 
@@ -206,17 +226,18 @@ export async function initiateStandingOrder(
         providerResponseCode,
         providerResponseDescription,
         responseHeader: sanitizeForLog(responseHeader),
-        responseBody: sanitizeForLog(responseData),
+        responseBody: sanitizeForLog(responseBody),
+        responseData: sanitizeForLog(responseData),
       });
       throw new Error(providerResponseDescription || `Ratiba rejected the request (code ${providerResponseCode ?? "missing"})`);
     }
 
-    // Extract order reference from PGWiz response for status polling.
+    // Extract order reference from sync response for status polling.
     const orderRefId =
       responseHeader?.requestRefID ??
-      responseHeader?.responseRefID ??
       responseData?.requestRefID ??
-      responseData?.responseRefId ??
+      response.data?.RequestRefID ??
+      response.data?.requestRefID ??
       customStoId;
 
     return {
@@ -228,8 +249,8 @@ export async function initiateStandingOrder(
   } catch (error) {
     const safaricomMessage = error.response?.data;
     logRequestError("ratiba.standing_order.failed", context, error, {
-      gateway: "pgwiz",
-      requestUrl: PGWIZ_STANDING_ORDER_URL,
+      environment: process.env.MPESA_ENV || "sandbox",
+      requestUrl: `${process.env.MPESA_ENV === "production" ? "https://api.safaricom.co.ke" : "https://sandbox.safaricom.co.ke"}/standingorder/v1/createStandingOrderExternal`,
       providerStatusText: error.response?.statusText,
       providerHeaders: sanitizeForLog(error.response?.headers),
       providerBody: sanitizeForLog(safaricomMessage),
@@ -238,9 +259,9 @@ export async function initiateStandingOrder(
     });
     throw new Error(
       safaricomMessage?.errorMessage ||
-      safaricomMessage?.error?.message ||
       safaricomMessage?.ResponseDescription ||
       safaricomMessage?.ResponseHeader?.responseDescription ||
+      safaricomMessage?.ResponseBody?.responseDescription ||
       safaricomMessage?.responseDescription ||
       safaricomMessage?.message ||
       error.message ||
@@ -251,9 +272,6 @@ export async function initiateStandingOrder(
 
 // ============================================================================
 // Reconciliation: query standing orders stuck in 'pending' for > 2 minutes.
-// PGWiz does not expose a standalone Standing Order Query API endpoint in the
-// public docs, so reconciliation relies on the callback. If a callback never
-// arrives, the order remains pending and can be manually reviewed.
 // ============================================================================
 
 function getSupabaseClient() {
@@ -276,7 +294,7 @@ export async function reconcilePendingStandingOrders(context = {}) {
 
   const { data: stuckRows, error } = await supabase
     .from("subscriptions")
-    .select("id, user_id, phone_number, status, safaricom_response, created_at")
+    .select("id, user_id, phone_number, status, safaricom_response, merchant_request_id, checkout_request_id, created_at")
     .eq("status", "pending")
     .lt("created_at", cutoff)
     .order("created_at", { ascending: true });
@@ -291,26 +309,120 @@ export async function reconcilePendingStandingOrders(context = {}) {
     return { processed: 0 };
   }
 
-  // PGWiz does not publish a Standing Order Query API endpoint, so we cannot
-  // proactively query status. Mark stuck orders as failed for manual review.
+  const baseUrl = process.env.MPESA_ENV === "production"
+    ? "https://api.safaricom.co.ke"
+    : "https://sandbox.safaricom.co.ke";
+
+  const accessToken = await getMpesaToken(context);
+
   let processed = 0;
   for (const row of stuckRows) {
-    await supabase
-      .from("subscriptions")
-      .update({
-        status: "failed",
-        safaricom_response: JSON.stringify({
-          ...(row.safaricom_response ? JSON.parse(row.safaricom_response) : {}),
-          reconciliation: {
-            status: "failed",
-            reason: "callback_timeout",
-            reconciledAt: new Date().toISOString(),
+    let safaricom = null;
+    try {
+      safaricom = row.safaricom_response ? JSON.parse(row.safaricom_response) : null;
+    } catch {
+      safaricom = null;
+    }
+
+    const requestRefId = safaricom?.providerReferences?.requestRefId ?? null;
+    const merchantRequestId = row.merchant_request_id ?? null;
+    const checkoutRequestId = row.checkout_request_id ?? null;
+
+    const queryPayload = {};
+    if (requestRefId) queryPayload.RequestRefID = requestRefId;
+    if (merchantRequestId) queryPayload.MerchantRequestID = merchantRequestId;
+    if (checkoutRequestId) queryPayload.CheckoutRequestID = checkoutRequestId;
+
+    if (!requestRefId && !merchantRequestId && !checkoutRequestId) {
+      logRequest("ratiba.reconciliation.skip_no_reference", context, { subscriptionId: row.id });
+      continue;
+    }
+
+    try {
+      const queryResponse = await axios.post(
+        `${baseUrl}/standingorder/v1/queryStandingOrder`,
+        queryPayload,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
           },
-        }),
-      })
-      .eq("id", row.id)
-      .eq("status", "pending");
-    processed++;
+          timeout: 20000,
+        },
+      );
+
+      const qHeader =
+        queryResponse.data?.ResponseHeader ?? queryResponse.data?.responseHeader;
+      const qBody =
+        queryResponse.data?.ResponseBody ?? queryResponse.data?.responseBody;
+      const qResponseCode =
+        qHeader?.responseCode ?? qBody?.responseCode ?? queryResponse.data?.responseCode;
+      const qResponseDesc =
+        qHeader?.responseDescription ??
+        qBody?.responseDescription ??
+        queryResponse.data?.responseDescription;
+
+      const queryAccepted = ["0", "200"].includes(String(qResponseCode));
+
+      logRequest("ratiba.reconciliation.query_result", context, {
+        subscriptionId: row.id,
+        responseCode: qResponseCode,
+        responseDescription: qResponseDesc,
+        accepted: queryAccepted,
+        body: sanitizeForLog(queryResponse.data),
+      });
+
+      if (queryAccepted && String(qResponseCode) === "0") {
+        await supabase
+          .from("subscriptions")
+          .update({
+            status: "active",
+            safaricom_response: JSON.stringify({
+              ...(safaricom || {}),
+              reconciliation: {
+                status: "active",
+                responseCode: qResponseCode,
+                responseDescription: qResponseDesc,
+                reconciledAt: new Date().toISOString(),
+              },
+            }),
+          })
+          .eq("id", row.id)
+          .eq("status", "pending");
+        processed++;
+      } else if (qResponseCode !== undefined) {
+        await supabase
+          .from("subscriptions")
+          .update({
+            status: "failed",
+            safaricom_response: JSON.stringify({
+              ...(safaricom || {}),
+              reconciliation: {
+                status: "failed",
+                responseCode: qResponseCode,
+                responseDescription: qResponseDesc,
+                reconciledAt: new Date().toISOString(),
+              },
+            }),
+          })
+          .eq("id", row.id)
+          .eq("status", "pending");
+        processed++;
+      }
+    } catch (queryError) {
+      const httpStatus = queryError.response?.status;
+      if (httpStatus === 401) {
+        logRequest("ratiba.reconciliation.query_unauthorized", context, {
+          subscriptionId: row.id,
+          note: "Standing Order Query API rejected access token (may require production/Ratiba-enabled shortcode)",
+        });
+      } else {
+        logRequestError("ratiba.reconciliation.query_failed", context, queryError, {
+          subscriptionId: row.id,
+          providerBody: sanitizeForLog(queryError.response?.data),
+        });
+      }
+    }
   }
 
   logRequest("ratiba.reconciliation.completed", context, { processed, total: stuckRows.length });

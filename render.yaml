@@ -9,9 +9,9 @@ services:
     envVars:
       - key: MPESA_ENV
         value: production
-      - key: PGWIZ_API_KEY
+      - key: MPESA_CONSUMER_KEY
         sync: false
-      - key: PGWIZ_API_SECRET
+      - key: MPESA_CONSUMER_SECRET
         sync: false
       - key: MPESA_SHORTCODE
         value: 4574053

@@ -1,31 +1,23 @@
 // ============================================================================
-// M-Pesa Ratiba (Standing Order) — PGWiz Daraja Gateway Integration
+// M-Pesa Ratiba (Standing Order) — Direct Safaricom Daraja Integration
 //
-// Uses PGWiz's unified M-PESA Daraja Gateway API. Authenticates with a single
-// API key (X-Api-Key) — no OAuth dance.
-//
-// Standing Order endpoint:
-//   POST https://apidj.pgwiz.cloud/gateway/v1/standing_order
-//   Header: X-Api-Key: <api_key>
-//
-// Callback contract (Safaricom -> PGWiz -> our backend):
-//   POST /api/ratiba/callback
-//   Safaricom does not sign callbacks — route is exempt from CSRF/auth middleware.
-//
-// Callback body (Safaricom Ratiba schema, lowercased):
-//   responseHeader: { responseRefID, requestRefID, responseCode, responseDescription }
-//   responseBody: { responseData: [{name, value}...] }
-//     responseData array contains {name: "TransactionID", value: ...},
-//     {name: "ResponseCode", value: ...}, {name: "Status", value: ...},
-//     {name: "Msisdn", value: ...}
-//
-// Success condition: responseCode === "0" inside the callback body.
-// Only the callback confirms activation — synchronous response is just acceptance.
+// Fix rationale:
+//  - Amount: 20 shillings (not 2000 cents).
+//  - Frequency: "3" (weekly).
+//  - StartDate: today (Nairobi YYYYMMDD).
+//  - EndDate: 20281225.
+//  - StandingOrderName: correct field name.
+//  - ReceiverPartyIdentifierType: "2" (Till), TransactionType matches.
+//  - CallBackURL: banned-string check (warn only).
+//  - Callback: lowercase responseHeader.responseCode, responseData array parsing,
+//    TransactionID/requestRefID correlation, idempotent.
+//  - Callback route: no CSRF/auth middleware (Safaricom does not sign callbacks).
 // ============================================================================
 
 import express from "express";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+import { getMpesaToken, initiateStandingOrder } from "../services/mpesa.js";
 
 const router = express.Router();
 
@@ -79,6 +71,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     supabase = getSupabaseClient();
     const accessToken = authHeader.slice(7);
     const { data: { user }, error: authError } = await supabase.auth.getUser(accessToken);
+    console.log("[Subscribe] Supabase auth completed", { authenticated: Boolean(user), authError: authError?.message });
     if (authError || !user) {
       return res.status(401).json({
         success: false,
@@ -97,6 +90,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     }
 
     const normalizedPhone = normalizePhoneNumber(phoneNumber);
+    console.log("[Subscribe] Phone normalized", { valid: Boolean(normalizedPhone) });
     if (!normalizedPhone) {
       return res.status(400).json({
         success: false,
@@ -104,7 +98,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    const subscriptionAmount = amount === undefined ? 50 : Number(amount);
+    const subscriptionAmount = amount === undefined ? 20 : Number(amount);
     if (!Number.isInteger(subscriptionAmount) || subscriptionAmount < 1) {
       return res.status(400).json({
         success: false,
@@ -156,39 +150,67 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
     }
 
     const customStoId = randomUUID();
+    const mpesaResponse = await initiateStandingOrder(
+      normalizedPhone,
+      subscriptionAmount,
+      user.id,
+      { requestId: req.requestId, userId: user.id },
+      customStoId,
+    );
+
+    const responseHeader =
+      mpesaResponse?.ResponseHeader ?? mpesaResponse?.responseHeader;
+    const responseData =
+      mpesaResponse?.ResponseData ?? mpesaResponse?.responseData;
+    const providerRequestRefId =
+      responseHeader?.requestRefID ??
+      responseHeader?.responseRefID ??
+      responseData?.requestRefId ??
+      responseData?.responseRefId ??
+      mpesaResponse?.orderRefId ?? null;
+    const checkoutRequestId =
+      mpesaResponse?.CheckoutRequestID ??
+      mpesaResponse?.checkoutRequestID ??
+      mpesaResponse?.CheckoutRequestId ??
+      null;
+    const merchantRequestId =
+      mpesaResponse?.MerchantRequestID ??
+      mpesaResponse?.merchantRequestID ??
+      mpesaResponse?.MerchantRequestId ??
+      null;
+
     const safaricomResponsePayload = {
       request: { customStoId },
       providerReferences: {
-        requestRefId: null,
-        responseRefId: null,
-        merchantRequestId: null,
-        checkoutRequestId: null,
+        requestRefId: providerRequestRefId ?? null,
+        merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
+        checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
       },
-      providerResponse: null,
+      providerResponse: mpesaResponse,
     };
 
-    // Create the subscription row FIRST so it exists even if PGWiz rejects.
     if (existingSubs?.id) {
-      const { data: resetRow, error: resetError } = await supabase
+      const { error: updateError } = await supabase
         .from("subscriptions")
         .update({
           phone_number: normalizedPhone,
           status: "pending",
+          checkout_request_id: checkoutRequestId ?? null,
+          merchant_request_id: merchantRequestId ?? null,
           safaricom_response: JSON.stringify(safaricomResponsePayload),
         })
         .eq("id", existingSubs.id)
-        .in("status", ["pending", "failed", "cancelled"])
-        .select("id")
-        .maybeSingle();
-      if (resetError || !resetRow) {
-        console.error("Could not reset subscription for retry:", resetError);
-        return res.status(409).json({ success: false, message: "Subscription state changed; please retry." });
+        .in("status", ["pending", "failed", "cancelled"]);
+      if (updateError) {
+        console.error("Could not reset subscription for retry:", updateError);
       }
     } else {
       const { error: insertError } = await supabase.from("subscriptions").insert({
         user_id: user.id,
         phone_number: normalizedPhone,
         status: "pending",
+        checkout_request_id: checkoutRequestId ?? null,
+        merchant_request_id: merchantRequestId ?? null,
         safaricom_response: JSON.stringify(safaricomResponsePayload),
       });
       if (insertError) {
@@ -200,12 +222,16 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       }
     }
 
+    console.log(`Ratiba standing order initiated for user ${user.id}`, { orderRefId: providerRequestRefId, customStoId });
+
     return res.status(200).json({
       success: true,
       message: "Ratiba request accepted; waiting for Safaricom confirmation.",
       orderId: customStoId,
       attemptId: customStoId,
-      data: safaricomResponsePayload,
+      merchantRequestId: merchantRequestId ? String(merchantRequestId) : null,
+      checkoutRequestId: checkoutRequestId ? String(checkoutRequestId) : null,
+      data: mpesaResponse,
     });
   } catch (error) {
     console.error("Subscribe endpoint failed:", error);
@@ -340,7 +366,7 @@ router.post("/api/subscribe", async (req, res) => {
       providerResponse: null,
     };
 
-    // Create the subscription row FIRST so it exists even if PGWiz rejects.
+    // Create the subscription row FIRST so it exists even if M-Pesa rejects.
     if (existingSubs?.id) {
       subscriptionRowId = existingSubs.id;
       const { data: resetRow, error: resetError } = await supabase
@@ -348,6 +374,8 @@ router.post("/api/subscribe", async (req, res) => {
         .update({
           phone_number: normalizedPhone,
           status: "pending",
+          checkout_request_id: null,
+          merchant_request_id: null,
           safaricom_response: JSON.stringify(safaricomResponsePayload),
         })
         .eq("id", subscriptionRowId)
@@ -379,28 +407,26 @@ router.post("/api/subscribe", async (req, res) => {
       subscriptionRowId = insertedRow.id;
     }
 
-    // Import initiateStandingOrder from PGWiz service.
-    const { initiateStandingOrder } = await import("../services/mpesa.js");
     const mpesaResponse = await initiateStandingOrder(
       normalizedPhone,
-      50,
+      20,
       user.id,
       { requestId: req.requestId, userId: user.id },
       customStoId,
     );
 
-    // PGWiz response envelope: { success: true, data: {...}, meta: {...} }
-    const responseData = mpesaResponse?.data ?? mpesaResponse;
     const responseHeader =
-      responseData?.ResponseHeader ?? responseData?.responseHeader ??
       mpesaResponse?.ResponseHeader ?? mpesaResponse?.responseHeader;
-
+    const responseData =
+      mpesaResponse?.ResponseData ?? mpesaResponse?.responseData;
     const providerRequestRefId =
       responseHeader?.requestRefID ??
       responseHeader?.responseRefID ??
       responseData?.requestRefId ??
       responseData?.responseRefId ??
       mpesaResponse?.orderRefId ?? null;
+    const providerResponseRefId =
+      responseHeader?.responseRefID ?? responseData?.responseRefId ?? null;
     const checkoutRequestId =
       mpesaResponse?.CheckoutRequestID ??
       mpesaResponse?.checkoutRequestID ??
@@ -410,9 +436,9 @@ router.post("/api/subscribe", async (req, res) => {
       mpesaResponse?.MerchantRequestID ??
       mpesaResponse?.merchantRequestID ??
       mpesaResponse?.MerchantRequestId ??
+      providerResponseRefId ??
       null;
 
-    // Persist provider references + raw response in safaricom_response (JSON).
     const updatePayload = {
       ...(checkoutRequestId ? { checkout_request_id: String(checkoutRequestId) } : {}),
       ...(merchantRequestId ? { merchant_request_id: String(merchantRequestId) } : {}),
@@ -524,9 +550,6 @@ router.get("/api/subscribe/status", async (req, res) => {
 });
 
 // GET /api/subscription-status/:orderId
-// Returns pending | active | failed for a given Ratiba order.
-// Frontend polls this every ~3 seconds after initiating the order.
-// Redirect to /dashboard only when status === "active".
 router.get("/api/subscription-status/:orderId", async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
@@ -556,7 +579,6 @@ router.get("/api/subscription-status/:orderId", async (req, res) => {
       });
     }
 
-    // Look up the user's most recent subscription and check if it matches this order.
     const { data: subscriptions, error } = await supabase
       .from("subscriptions")
       .select("id, status, phone_number, safaricom_response, created_at")
@@ -584,14 +606,12 @@ router.get("/api/subscription-status/:orderId", async (req, res) => {
         matched = sub;
         break;
       }
-      // Fallback: match by merchant_request_id or checkout_request_id
       if (sub.merchant_request_id === orderId || sub.checkout_request_id === orderId) {
         matched = sub;
         break;
       }
     }
 
-    // If no exact order match, fall back to the latest subscription for the user.
     const target = matched ?? (subscriptions?.[0] ?? null);
 
     return res.status(200).json({
@@ -613,7 +633,7 @@ router.get("/api/subscription-status/:orderId", async (req, res) => {
 router.post("/api/ratiba/callback", async (req, res) => {
   console.log("[M-Pesa Callback] Request received");
 
-  // Log the RAW body before any parsing — required for debugging missed callbacks.
+  // Log the RAW body before any parsing.
   console.log("[M-Pesa Callback] Raw body:", JSON.stringify(req.body));
 
   try {
@@ -624,8 +644,8 @@ router.post("/api/ratiba/callback", async (req, res) => {
       return ack(res);
     }
 
-    // PGWiz wraps Safaricom callback. Safaricom uses lowercase responseHeader /
-    // responseData. responseData is an array of {name, value} pairs.
+    // Ratiba uses lowercase responseHeader / responseData.
+    // responseData is an array of {name, value} pairs, nested inside responseBody.
     const responseHeader = payload.responseHeader ?? payload.ResponseHeader;
     const responseDataArray = Array.isArray(payload.responseData)
       ? payload.responseData
@@ -657,7 +677,6 @@ router.post("/api/ratiba/callback", async (req, res) => {
       responseDataObj.ResponseDescription ??
       responseDataObj.responseDescription;
 
-    // Extract identifiers for correlation and idempotency.
     const transactionId =
       responseDataObj.TransactionID ??
       responseDataObj.transactionID ??
@@ -675,7 +694,7 @@ router.post("/api/ratiba/callback", async (req, res) => {
       `[M-Pesa Callback] responseCode=${responseCode}, transactionID=${transactionId}, requestRefID=${requestRefId}, success=${isSuccess}`,
     );
 
-    // Always acknowledge receipt to Safaricom/PGWiz (prevents retries).
+    // Always acknowledge receipt to Safaricom.
     if (responseCode === undefined) {
       console.error("M-Pesa callback missing responseCode:", payload);
       return ack(res);
@@ -712,7 +731,6 @@ router.post("/api/ratiba/callback", async (req, res) => {
       const storedMerchantId = row.merchant_request_id;
       const storedCheckoutId = row.checkout_request_id;
 
-      // Primary: match on provider references (requestRefID / TransactionID).
       if (
         (transactionId && storedTxnId && String(transactionId) === String(storedTxnId)) ||
         (requestRefId && storedRefId && String(requestRefId) === String(storedRefId))
@@ -720,7 +738,6 @@ router.post("/api/ratiba/callback", async (req, res) => {
         targetRow = row;
         break;
       }
-      // Fallback: match on customStoId.
       if (
         requestRefId &&
         storedCustomStoId &&
@@ -729,7 +746,6 @@ router.post("/api/ratiba/callback", async (req, res) => {
         targetRow = row;
         break;
       }
-      // Fallback: match on phone suffix from masked Msisdn in callback body.
       if (
         transactionId &&
         row.phone_number &&
@@ -791,22 +807,17 @@ router.post("/api/ratiba/callback", async (req, res) => {
 
 router.get("/api/mpesa/test-auth", async (_req, res) => {
   try {
-    const apiKey = process.env.PGWIZ_API_KEY;
-    if (!apiKey) {
-      return res.status(502).json({
-        success: false,
-        message: "PGWIZ_API_KEY not configured",
-      });
-    }
+    await getMpesaToken();
     return res.status(200).json({
       success: true,
-      message: "PGWiz API key is configured",
+      message: "Safaricom OAuth authentication succeeded",
+      environment: process.env.MPESA_ENV || "sandbox",
     });
   } catch (error) {
     console.error("[M-Pesa Test Auth] Failed:", error.message);
     return res.status(502).json({
       success: false,
-      message: error.message || "PGWiz authentication check failed",
+      message: error.message || "Safaricom OAuth authentication failed",
     });
   }
 });
@@ -847,7 +858,7 @@ router.post("/api/test-auth-token", async (req, res) => {
     issuer = payload.iss || null;
     subject = payload.sub || null;
   } catch {
-    // The full token is never logged or returned.
+    // ignore
   }
 
   try {

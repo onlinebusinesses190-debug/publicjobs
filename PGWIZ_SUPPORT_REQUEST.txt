@@ -1,0 +1,39 @@
+Subject: PGWiz API Key Authentication Failure (401) - Standing Order Integration
+
+To: PGWiz Support
+
+Dear PGWiz Support,
+
+I am integrating the M-Pesa Ratiba Standing Order API through the PGWiz Daraja Gateway and am receiving a 401 Unauthorized error on all standing order creation requests.
+
+Integration Details:
+- Endpoint: POST https://apidj.pgwiz.cloud/gateway/v1/standing_order
+- Headers: X-Api-Key and X-Api-Secret (both set from PGWiz dashboard)
+- Error response: {"header":{"responseCode":401,"responseMessage":"Unauthorised-Invalid Access Token","responseDescription":"Unauthorised-Invalid Access Token"},"body":{}}
+- HTTP Status: 401
+
+Troubleshooting already completed:
+- Verified both X-Api-Key and X-Api-Secret headers are sent with every request
+- Confirmed API key and secret are correctly set in our backend environment variables
+- Request payload matches PGWiz documentation (snake_case fields)
+- Request reaches your gateway (Cloudflare headers present in response)
+
+Our PGWiz dashboard credentials:
+- API Key: [INSERT YOUR API KEY HERE]
+- API Secret: [INSERT YOUR API SECRET HERE]
+
+Request:
+Could you please:
+1. Verify that our API key and secret are active and not revoked in your dashboard
+2. Confirm the credentials are correctly associated with our user account
+3. Check if there are any account-level restrictions preventing standing order API access
+4. Advise if we need to upgrade to the Basic plan (500 requests/day) for production standing order usage, or if the Free tier (50 requests/day) is sufficient for testing
+
+We are ready to go live with production traffic once this authentication issue is resolved.
+
+Thank you for your assistance.
+
+Best regards,
+[YOUR NAME]
+[YOUR COMPANY/WEBSITE]
+[YOUR CONTACT INFORMATION]
