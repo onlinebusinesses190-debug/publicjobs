@@ -11,6 +11,8 @@ services:
         value: production
       - key: PGWIZ_API_KEY
         sync: false
+      - key: PGWIZ_API_SECRET
+        sync: false
       - key: MPESA_SHORTCODE
         value: 4574053
       - key: MPESA_CALLBACK_URL

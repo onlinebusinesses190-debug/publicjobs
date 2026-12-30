@@ -57,6 +57,10 @@ function getPgwizApiKey() {
   return requireEnvironment("PGWIZ_API_KEY");
 }
 
+function getPgwizApiSecret() {
+  return requireEnvironment("PGWIZ_API_SECRET");
+}
+
 export async function initiateStandingOrder(
   phoneNumber,
   amount = 50,
@@ -75,6 +79,7 @@ export async function initiateStandingOrder(
 
   try {
     const apiKey = getPgwizApiKey();
+    const apiSecret = getPgwizApiSecret();
     const shortcode = requireEnvironment("MPESA_SHORTCODE");
     const callbackUrl = requireEnvironment("MPESA_CALLBACK_URL");
 
@@ -152,6 +157,7 @@ export async function initiateStandingOrder(
       headers: {
         "Content-Type": "application/json",
         "X-Api-Key": apiKey,
+        "X-Api-Secret": apiSecret,
       },
       timeout: 20000,
     });
