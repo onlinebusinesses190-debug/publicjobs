@@ -8,7 +8,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: MPESA_ENV
-        value: sandbox
+        value: production
       - key: PGWIZ_API_KEY
         sync: false
       - key: MPESA_SHORTCODE
