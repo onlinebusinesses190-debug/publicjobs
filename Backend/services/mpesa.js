@@ -126,11 +126,17 @@ export async function initiateStandingOrder(
 
     // ReceiverPartyIdentifierType: "2" = Till, "4" = Paybill.
     // Shortcode 4574053 is a Till number.
+    //
+    // FIX: For direct Till (Buy Goods) standing orders, Safaricom expects
+    // "Standing Order Customer Pay Marchant" (note Safaricom's spelling
+    // "Marchant", not "Merchant"). Paybill uses "Standing Order Customer Pay Bill".
+    // The previous transaction type string was accepted at HTTP level (200)
+    // but rejected during processing (4001).
     const receiverPartyIdentifierType = "2";
     const transactionType =
       receiverPartyIdentifierType === "4"
-        ? "Standing Order Pay Bill External Third Party"
-        : "Standing Order Pay Merchant External Third Party";
+        ? "Standing Order Customer Pay Bill"
+        : "Standing Order Customer Pay Marchant";
 
     const payload = {
       StandingOrderName: standingOrderName,

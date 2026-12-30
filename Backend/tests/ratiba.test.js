@@ -99,7 +99,7 @@ function successCallback(overrides = {}) {
   });
 }
 
-test("builds a weekly Merchant External Third Party TILL request", () => {
+test("builds a weekly Customer Pay Marchant TILL request", () => {
   const payload = buildStandingOrderPayload({
     phoneNumber: "0712345678",
     amount: 20,
@@ -113,7 +113,7 @@ test("builds a weekly Merchant External Third Party TILL request", () => {
   assert.equal(payload.StandingOrderNameName, undefined);
   assert.equal(payload.StandingOrderName, "PSJobs-9abc-a1b2c3d4");
   assert.equal(payload.ReceiverPartyIdentifierType, "2");
-  assert.equal(payload.TransactionType, "Standing Order Pay Merchant External Third Party");
+  assert.equal(payload.TransactionType, "Standing Order Customer Pay Marchant");
   assert.equal(payload.Frequency, "3");
   assert.equal(payload.PartyA, "254712345678");
   assert.equal(payload.Amount, "20");
@@ -162,7 +162,7 @@ test("sends the corrected payload to the Ratiba endpoint without exposing creden
     assert.equal(captured.payload.ReceiverPartyIdentifierType, "2");
     assert.equal(
       captured.payload.TransactionType,
-      "Standing Order Pay Merchant External Third Party",
+      "Standing Order Customer Pay Marchant",
     );
     assert.equal(captured.payload.Frequency, "3");
     assert.equal(captured.payload.CustomStoId, "a1b2c3d4-1234-1234-1234-123456789abc");
