@@ -104,8 +104,11 @@ export async function initiateStandingOrder(
 
     const now = new Date();
 
-    // StartDate = today in Nairobi, YYYYMMDD.
-    const startDateStr = formatNairobiDate(now);
+    // StartDate = tomorrow in Nairobi, YYYYMMDD.
+    // Today's execution window is already past when the request runs late,
+    // and Safaricom rejects StartDate=today with 4001.
+    const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const startDateStr = formatNairobiDate(tomorrow);
 
     // EndDate = fixed 2028-12-25.
     const endDateStr = "20281225";
@@ -127,16 +130,13 @@ export async function initiateStandingOrder(
     // ReceiverPartyIdentifierType: "2" = Till, "4" = Paybill.
     // Shortcode 4574053 is a Till number.
     //
-    // FIX: For direct Till (Buy Goods) standing orders, Safaricom expects
-    // "Standing Order Customer Pay Marchant" (note Safaricom's spelling
-    // "Marchant", not "Merchant"). Paybill uses "Standing Order Customer Pay Bill".
-    // The previous transaction type string was accepted at HTTP level (200)
-    // but rejected during processing (4001).
+    // Multiple Till TransactionType strings exist in the wild. The
+    // correct-spelling "Merchant" variant is the one accepted for Buy Goods.
     const receiverPartyIdentifierType = "2";
     const transactionType =
       receiverPartyIdentifierType === "4"
         ? "Standing Order Customer Pay Bill"
-        : "Standing Order Customer Pay Marchant";
+        : "Standing Order Customer Pay Merchant";
 
     const payload = {
       StandingOrderName: standingOrderName,
@@ -149,7 +149,8 @@ export async function initiateStandingOrder(
       EndDate: endDateStr,
       Frequency: frequency,
       CustomStoId: customStoId,
-      AccountReference: accountReference,
+      // AccountReference is required for Paybill and OMITTED for Till.
+      ...(receiverPartyIdentifierType === "4" ? { AccountReference: accountReference } : {}),
       TransactionDesc: transactionDesc,
       CallBackURL: callbackUrl,
     };
