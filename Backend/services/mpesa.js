@@ -118,8 +118,11 @@ export async function initiateStandingOrder(
     // PartyA must be a string per Safaricom API spec.
     const partyNumber = formattedPhone;
 
-    // Frequency 3 = weekly (do NOT use any other value).
-    const frequency = "3";
+    // Frequency enum (Safaricom Ratiba):
+    //   1 = Daily, 2 = Weekly, 3 = Monthly, 4 = Quarterly,
+    //   5 = Semi-annually, 6 = Annually.
+    // We want WEEKLY, so use "2" (NOT "3" — that is monthly and 4001s at KES 20).
+    const frequency = "2";
 
     // ReceiverPartyIdentifierType: "2" = Till, "4" = Paybill.
     // Shortcode 4574053 is a Till number.
