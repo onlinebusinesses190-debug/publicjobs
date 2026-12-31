@@ -98,7 +98,7 @@ router.post("/api/mpesa/subscribe", async (req, res) => {
       });
     }
 
-    const subscriptionAmount = amount === undefined ? 20 : Number(amount);
+    const subscriptionAmount = amount === undefined ? 100 : Number(amount);
     if (!Number.isInteger(subscriptionAmount) || subscriptionAmount < 1) {
       return res.status(400).json({
         success: false,

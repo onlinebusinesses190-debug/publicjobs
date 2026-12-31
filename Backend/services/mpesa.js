@@ -78,7 +78,7 @@ export async function getMpesaToken(context = {}) {
 
 export async function initiateStandingOrder(
   phoneNumber,
-  amount = 20,
+  amount = 100,
   userId,
   context = {},
   customStoId = randomUUID(),
